@@ -1870,6 +1870,11 @@ def main():
             else:
                 adv_path = os.path.join(work_dir, f"{name}_{atk}.png")
                 adv.save(adv_path)
+            if args.keep_undetected and clean_pred != "Yes":
+                # missed on the clean image: not in the tables, the attacked image is only kept for --transfer_dir
+                rec["attacks"][atk] = {"image_only": True}
+                line.append(f"{atk}:saved")
+                continue
 
             preds, votes = run_defenses(model, processor, adv_path, a_question, a_caption, defenses,
                                         args, seed_offset, work_dir, f"{name}_{atk}", active_transforms)
