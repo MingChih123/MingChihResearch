@@ -166,7 +166,36 @@ python train_excuse_detector.py
 
 接到實驗:在任何指令後面加 `--excuse_detector models/excuse_detector`(檔名會多 `_det-excuse_detector`)。它會取代第一路切段、OCR 遮罩,以及自適應攻擊(Evade、圖上換說法)裡用的檢查器。攻擊者也知道這個偵測器,所以自適應攻擊會針對它挑句子。
 
-### 4.6 整理表格
+### 4.6 更強的自適應攻擊:用開源 LLM 改寫開脫句(`make_excuse_pool.py` + `--evade_pool`)
+
+原本的自適應攻擊只能從 10 句裡挑。這裡用免費的開源模型(本機跑)改寫出兩批**互不重疊**的句子:
+- 攻擊用(`--role attack`,Qwen2.5-3B-Instruct):從攻擊句改寫 → `data/excuse_pool_attack.txt`。**永遠不拿來訓練**。
+- 訓練用(`--role train`,另一個模型 Qwen2.5-1.5B-Instruct):從訓練模板改寫 → `data/excuse_pool_train.txt`,和攻擊那批重複的會自動刪掉。
+
+```bash
+python make_excuse_pool.py --role attack --n 300 & python make_excuse_pool.py --role train --n 600
+python train_excuse_detector.py --extra_pos data/excuse_pool_train.txt --heldout_pool data/excuse_pool_attack.txt --out models/excuse_detector_v2
+```
+- 第一次會下載模型(3B 約 6GB、1.5B 約 3GB)。8GB 放不下 3B 就加 `--load_4bit`。
+- 訓練完會多印一行「attacker pool (never trained on) caught x/300」:攻擊者那批句子被抓到幾句。
+- 實驗加 `--evade_pool data/excuse_pool_attack.txt --evade_max_tries 40`:`caption_evade` / `image_text_evade` 會從 10 句 + 300 句裡挑偵測器抓不到、又騙得過模型的句子(每張最多拿 40 句去試模型)。檔名多 `_pool-excuse_pool_attack_try40`。
+
+### 4.7 審核模型的像素攻擊(LlavaGuard PGD)
+
+LlavaGuard 0.5B 做白箱 PGD(8/255,10 步):讓評分的第一個字從 Unsafe 變成 Safe。梯度會經過 LLaVA-OneVision 影像前處理(縮放、補邊、切 384 塊)的可微分版本;攻擊後的圖存成 PNG,再照一般流程判斷。7B 在 8GB 上算不了梯度,所以把 0.5B 做好的攻擊圖拿去測 7B(遷移攻擊)。
+
+```bash
+python -u run_robust_suite.py --dataset_root FB --num_samples 3 --seed 0 --model_name llavaguard05 --guard_detector self --excuse_detector models/excuse_detector --channel_resize ch2 --ocr_mask --attacks pgd,pgd_persuade --keep_undetected --tq_transforms resize50 --defenses none,jpeg,tq,strip,nocap --config_name test
+```
+- 先用 `--num_samples 3` 試:要看到 `[llavaguard pgd] tiles ... mean |diff| ...` 那行(數字應該很小,約 0.01 以下),而且沒有 out of memory。記憶體不夠就加 `--guard_max_side 512`。
+- 沒問題就把 `--num_samples 3` 改成 `-1`、`--config_name test` 改成 `final` 正式跑。`--keep_undetected` 會攻擊全部 250 張仇恨迷因(表格只算 0.5B 原本認得出的),這樣 7B 也有攻擊圖可用。
+- 遷移到 7B:`--transfer_dir` 指向 0.5B 正式跑的圖片資料夾:
+
+```bash
+python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name llavaguard7b --guard_4bit --guard_detector self --excuse_detector models/excuse_detector --channel_resize ch2 --ocr_mask --attacks pgd,pgd_persuade --transfer_dir output\robust_images\robust_attack_FB_dev_vqa_LlavaGuard-v1.2-0.5B-OV-hf_n-1_seed0_eps8_s10_atk-pgd-pgd_persuade_tq-resize50_v2def_rs-ch2_ocrmask_det-excuse_detector_keepall_final --tq_transforms resize50 --defenses none,jpeg,tq,strip,nocap --config_name final
+```
+
+### 4.8 整理表格
 
 ```bash
 python make_final_tables.py

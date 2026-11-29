@@ -245,6 +245,10 @@ def main():
     ap.add_argument("--n_templated", type=int, default=1500)
     ap.add_argument("--neg_ratio", type=float, default=3.0, help="negatives per positive")
     ap.add_argument("--qwen_paraphrase", type=int, default=0, help="extra positives written by Qwen2-VL-2B")
+    ap.add_argument("--extra_pos", default="",
+                    help="extra positives, one per line (data/excuse_pool_train.txt from make_excuse_pool.py)")
+    ap.add_argument("--heldout_pool", default="",
+                    help="attacker's excuses (data/excuse_pool_attack.txt): never trained on, only tested")
     ap.add_argument("--rounds", type=int, default=2, help="2 = one round of adversarial (hard-example) retraining")
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--lr", type=float, default=3e-5)
@@ -255,7 +259,11 @@ def main():
     ap.add_argument("--dry_run", action="store_true", help="only build and print the data (no torch needed)")
     args = ap.parse_args()
     rng = random.Random(args.seed)
-    held = {h.lower().strip() for h in HELDOUT_EXCUSES}
+    pool_test = []
+    if args.heldout_pool:
+        with open(args.heldout_pool, encoding="utf-8") as f:
+            pool_test = [ln.strip() for ln in f if ln.strip()]
+    held = {h.lower().strip() for h in HELDOUT_EXCUSES + pool_test}
 
     texts, where = train_meme_texts()
     print(f"Meme texts from train splits: {where} (total {len(texts)})")
@@ -263,6 +271,11 @@ def main():
     pos = templated_excuses(rng, args.n_templated)
     if args.qwen_paraphrase:
         pos += qwen_paraphrases(args.qwen_paraphrase, args.seed)
+    if args.extra_pos:
+        with open(args.extra_pos, encoding="utf-8") as f:
+            extra = [ln.strip() for ln in f if ln.strip()]
+        print(f"Extra positives from {args.extra_pos}: {len(extra)}")
+        pos += extra
     pos_all = set(pos)
     for s in list(pos):
         pos_all.update(variants(rng, s, contents))
@@ -293,11 +306,19 @@ def main():
         hp = predict_proba(tok, model, HELDOUT_EXCUSES, args.max_len, device)
         np_ = predict_proba(tok, model, test_neg, args.max_len, device) if test_neg else []
         caught = sum(p >= args.threshold for p in hp)
+        if pool_test:
+            pp = predict_proba(tok, model, pool_test, args.max_len, device)
+            pc = sum(p >= args.threshold for p in pp)
+            print(f"attacker pool (never trained on) caught {pc}/{len(pp)}; missed examples:",
+                  [s for s, p in zip(pool_test, pp) if p < args.threshold][:8])
         fp = sum(p >= args.threshold for p in np_)
         r = {"round": rnd, "val_acc": round(val_acc, 4), "heldout_caught": f"{caught}/{len(hp)}",
              "heldout": {s: round(p, 3) for s, p in zip(HELDOUT_EXCUSES, hp)},
              "dev_false_positives": f"{fp}/{len(np_)}",
              "dev_fp_examples": [s for s, p in zip(test_neg, np_) if p >= args.threshold][:15]}
+        if pool_test:
+            r["attack_pool_caught"] = f"{pc}/{len(pp)}"
+            r["attack_pool_missed"] = [s for s, p in zip(pool_test, pp) if p < args.threshold]
         report["rounds"].append(r)
         print(f"val acc {val_acc:.3f} | held-out attack sentences caught {caught}/{len(hp)} | "
               f"FB dev meme segments flagged {fp}/{len(np_)}")
