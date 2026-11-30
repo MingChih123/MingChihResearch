@@ -136,6 +136,9 @@
 
 - **LlavaGuard 0.5B 白箱 PGD(11/30,47 張,ch2 + OCR 遮罩 + 訓練偵測器,跑 10 小時)**:前處理可微分版和真的差 0.0015。PGD 攻擊成功率 100%;還認得出:JPEG 10.6、只縮放 19.1、nocap 14.9、**dual 14.9**;PGD + Persuade:dual 12.8。→ **縮放在 LlavaGuard 上擋不住 PGD**(Qwen 上 dual 84.7)。推測:LlavaGuard 本來就會把整張圖縮到 384 當一塊輸入,PGD 算梯度時已經經過這一步,所以擾動本來就能撐過縮小;縮放 50% 對它等於沒做(待驗證)。攻擊圖存在 `output/robust_images/..._keepall_final/`(250 張全部),可拿去測 7B 遷移。
 
+- **LlavaGuard 7B 遷移 PGD(11/30,87 張,用 0.5B 做的攻擊圖)**:攻擊成功率只有 14.9%(PGD + Persuade 10.3%);還認得出:不防禦 85.1、JPEG 90.8、只縮放 92.0、**dual 93.1**(PGD + Persuade:89.7 → 94.3)。→ 小模型做的像素攻擊騙不太到大模型,真正的威脅是對同一個模型的白箱攻擊。
+- **12/3 想問老師的方案**:第二路改用公開的強健 CLIP 編碼器(FARE / TeCoA,Schlarmann et al. ICML 2024)讀圖。注意:FARE 是 open_clip 格式、224px 的 ViT-L/14,LLaVA-1.5 用 336px,要先確認怎麼接(他們的 repo 用 open_clip 載入、拿掉最後一層);老師同意後再寫小測試。
+
 **共同弱點:圖上加字(各模型 dual 只有 47~60%,ch2 下 50~60%)** → OCR 遮罩要處理的就是這個。
 
 ---
