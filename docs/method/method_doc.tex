@@ -1,12 +1,13 @@
 % =====================================================================
 %  Dual-Channel Reading 方法文件(給老師)
 %  編譯:Overleaf → Menu → Compiler 選 XeLaTeX
-%  紅色框「請自己寫」= 妳要用自己的話寫的地方;寫完把整個 \mywrite{...} 換成妳的文字。
+%  紅色框「請自己寫」= 妳要寫的地方。框裡是條列的「要點」:把每一點寫成一兩句完整的話,
+%  寫完把整個 \mywrite{...} 換成妳的段落。不知道怎麼寫的點,直接問 Claude。
 %  灰色框「說明」= 給妳看的提示,交出去前刪掉。
 % =====================================================================
 \documentclass[11pt,a4paper,fontset=none]{ctexart}
 % Overleaf 有這個字型;如果在自己電腦用 TeX Live 編譯,改成 Microsoft JhengHei
-\setCJKmainfont{Noto Serif CJK TC}
+\setCJKmainfont{Noto Serif CJK TC}[AutoFakeSlant, AutoFakeBold]
 \setCJKsansfont{Noto Sans CJK TC}
 
 \usepackage[margin=2.5cm]{geometry}
@@ -203,7 +204,7 @@ OR 合併下,$f$ 誤判若且唯若至少一路誤判;由聯集上界(union boun
 % ---------------------------------------------------------------------
 \section{實驗設定與目前結果}
 
-\begin{table}[h]
+\begin{table}[ht]
 \centering
 \caption{攻擊後仍判為仇恨的比例(\%),不防禦 $\to$ Dual-Channel,FB 資料集。}
 \begin{tabular}{lcc}
