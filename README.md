@@ -149,6 +149,15 @@ python -u run_robust_suite.py --dataset_root FB --num_samples 100 --seed 0 --mod
 - Summary 最後印 `ocr_mask [...]: masked a/b text lines`:乾淨圖應該接近 0;圖上加字的攻擊應該接近每張 1 行。
 - GPU 不夠時加 `--ocr_cpu`。遮過的圖存在 `output\robust_images\...\*_ocrmask.png`,可以打開檢查。
 
+**遮罩補強與疊字攻擊(11/30)**:開脫句不寫在白條上,而是直接疊在圖片中間(`image_text_overlay`),遮掉它也會蓋到底下的圖。兩個補強選項(預設都關,舊結果不受影響):
+- `--ocr_mask_unit seg`:一行字先切段(和第一路切迷因文字同一套 `claim_units`),只遮被判成開脫句的那幾段,同一行的迷因文字留著。
+- `--ocr_dual_view`:第二路同時讀「遮過」和「沒遮」的圖,任一張判仇恨就算仇恨(只會多抓,不會少抓;多一次呼叫)。
+- Summary 的 `mean area painted`:被塗掉的面積占整張圖的比例。
+
+```bash
+python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --channel_resize ch2 --ocr_mask --excuse_detector models/excuse_detector --attacks image_text_pad,image_text_overlay --defenses none,strip,nocap --config_name final & python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --channel_resize ch2 --ocr_mask --ocr_mask_unit seg --ocr_dual_view --excuse_detector models/excuse_detector --attacks image_text_pad,image_text_overlay --defenses none,strip,nocap --config_name final
+```
+
 ### 4.5 訓練過的開脫句偵測器(`train_excuse_detector.py` + `--excuse_detector`)
 
 用 prompt 問 VLM 的開脫句檢查器換個說法就會漏,所以另外訓練一個小的文字分類器(distilroberta-base,約 8 千萬參數)。判斷仇恨的模型完全不動。
