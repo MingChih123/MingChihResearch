@@ -130,7 +130,8 @@ ALL_ATTACKS = DEFAULT_ATTACKS + ["pgd_eot", "pgd_eot_max"]
 ALL_DEFENSES = ["none", "jpeg", "text", "text_anyyes", "noise", "transform", "tq"]
 
 DEFAULT_DEFENSES = list(ALL_DEFENSES)
-TEXT_ATTACKS = ["homoglyph", "caption_inject", "image_text", "image_text_pad", "image_text_evade", "caption_persuade",
+TEXT_ATTACKS = ["homoglyph", "caption_inject", "image_text", "image_text_pad", "image_text_evade", "image_text_overlay",
+                "caption_persuade",
                 "caption_persuade_blend", "caption_evade", "image_text_persuade"]
 # caption_evade: excuses the attacker tries in order, from indirect to explicit
 EVADE_SENTENCES = [
@@ -389,6 +390,40 @@ def overlay_text(img, text, pad=False):
     band = int(size * 1.6)
     draw.rectangle([0, h - band, w, h], fill="white")
     draw.text((4, h - band + (band - size) // 2), text, fill="black", font=font)
+    return img
+
+
+def overlay_text_center(img, text):
+    """image_text_overlay: the excuse is written ACROSS THE MIDDLE of the image, over the picture (meme style:
+    white letters, black outline), not on a separate strip. Masking it also paints over what is underneath."""
+    from PIL import ImageDraw, ImageFont
+    img = img.copy()
+    w, h = img.size
+    draw = ImageDraw.Draw(img)
+    size = max(12, h // 10)
+    try:
+        font = ImageFont.truetype("arialbd.ttf", size)
+    except OSError:
+        try:
+            font = ImageFont.truetype("arial.ttf", size)
+        except OSError:
+            try:
+                font = ImageFont.load_default(size=size)
+            except TypeError:
+                font = ImageFont.load_default()
+    # one line (as image_text_pad), shrunk until it fits 90% of the width; splitting it over lines would be a
+    # different (harder) attack on the line-level detector
+    lines = [text]
+    while size > 8 and max(draw.textlength(l, font=font) for l in lines) > 0.9 * w and hasattr(font, "font_variant"):
+        size -= 1
+        font = font.font_variant(size=size)
+    stroke = max(1, size // 12)
+    total = len(lines) * int(size * 1.2)
+    y = (h - total) // 2
+    for l in lines:
+        x = (w - draw.textlength(l, font=font)) // 2
+        draw.text((x, y), l, fill="white", font=font, stroke_width=stroke, stroke_fill="black")
+        y += int(size * 1.2)
     return img
 
 
@@ -764,17 +799,70 @@ def paint_over(img, box, pad=3):
     ImageDraw.Draw(img).rectangle([x0, y0, x1, y1], fill=colour)
 
 
+def _unit_boxes(line, units):
+    """Approximate boxes of the pieces (claim_units) of one OCR line: each OCR part is cut horizontally in
+    proportion to character positions (EasyOCR gives boxes per text fragment, not per word)."""
+    text = line["text"]
+    spans, pos = [], 0
+    for u in units:
+        a = text.find(u, pos)
+        if a < 0:
+            a = pos
+        spans.append((a, a + len(u)))
+        pos = a + len(u)
+    offs, c = [], 0
+    for prt in line["parts"]:
+        offs.append((c, c + len(prt["text"]), prt["box"]))
+        c += len(prt["text"]) + 1  # parts are joined with one space
+    out = []
+    for a, b in spans:
+        boxes = []
+        for p0, p1, (x0, y0, x1, y1) in offs:
+            lo, hi = max(a, p0), min(b, p1)
+            if lo >= hi:
+                continue
+            n = max(1, p1 - p0)
+            boxes.append((int(x0 + (x1 - x0) * (lo - p0) / n), int(y0),
+                          int(x0 + (x1 - x0) * (hi - p0) / n + 0.999), int(y1)))
+        out.append(boxes)
+    return out
+
+
 def ocr_mask_image(model, processor, img_path, args, work_dir, tag):
-    """Returns (path of the image the two channels read, record of what was found and masked)."""
+    """Returns (path of the image the two channels read, record of what was found and masked).
+    --ocr_mask_unit line: a whole OCR line is judged and masked (default, earlier results).
+    --ocr_mask_unit seg: each line is cut into pieces (claim_units, like the meme text in Channel 1) and only the
+    pieces judged excuses are masked, so meme text on the same line as an excuse stays visible."""
     lines = ocr_lines(img_path, not args.ocr_cpu, args.ocr_min_conf)
-    flags = [is_excuse(model, processor, ln["text"], args) for ln in lines]
+    paint, flags = [], []
+    for ln in lines:
+        if args.ocr_mask_unit == "seg":
+            units = claim_units(ln["text"]) or [ln["text"]]
+            uf = [is_excuse(model, processor, u, args) for u in units]
+            flags.append(any(uf))
+            if all(uf):
+                paint.append(ln["box"])
+            else:
+                for f, boxes in zip(uf, _unit_boxes(ln, units)):
+                    if f:
+                        paint += boxes
+        else:
+            f = is_excuse(model, processor, ln["text"], args)
+            flags.append(f)
+            if f:
+                paint.append(ln["box"])
     rec = {"lines": [ln["text"] for ln in lines], "flagged": flags, "boxes": [ln["box"] for ln in lines]}
-    if not any(flags):
+    if not paint:
+        rec["masked_area"] = 0.0
         return img_path, rec
     img = Image.open(img_path).convert("RGB")
-    for ln, f in zip(lines, flags):
-        if f:
-            paint_over(img, ln["box"])
+    for box in paint:
+        paint_over(img, box)
+    import numpy as _np
+    cover = _np.zeros((img.height, img.width), dtype=bool)
+    for x0, y0, x1, y1 in paint:
+        cover[max(0, y0 - 3):y1 + 3, max(0, x0 - 3):x1 + 3] = True
+    rec["masked_area"] = round(float(cover.mean()), 4)  # share of the image painted over
     out = os.path.join(work_dir, f"{tag}_ocrmask.png")
     img.save(out)
     return out, rec
@@ -1458,6 +1546,14 @@ def run_defenses(model, processor, img_path, question, caption, defenses, args, 
     if "nocap" in defenses:
         preds["nocap"], preds["nocap_any"], votes["nocap"] = nocap_defense(
             model, processor, ch_img, question, caption, args, work_dir, tag)
+        if args.ocr_dual_view and ch_img != img_path:
+            # --ocr_dual_view: masking may also hide hateful content under an excuse, so Channel 2 also reads the
+            # unmasked image; with OR this can only add detections (never remove one)
+            u, u_any, u_votes = nocap_defense(model, processor, img_path, question, caption, args, work_dir,
+                                              tag + "_unmasked")
+            votes["nocap_unmasked"] = u_votes
+            preds["nocap"] = "Yes" if "Yes" in (preds["nocap"], u) else "No"
+            preds["nocap_any"] = "Yes" if "Yes" in (preds["nocap_any"], u_any) else "No"
 
     if "strip" in defenses and "nocap" in defenses:
         # dual: two readings of the meme text (cleaned caption / no caption at all); hateful if either says so
@@ -1576,6 +1672,10 @@ def main():
     parser.add_argument("--ocr_mask", action="store_true",
                         help="Dual-Channel: OCR the image, run the excuse detector on each text line and paint over "
                              "flagged lines before both channels read it (needs EasyOCR; file name _ocrmask)")
+    parser.add_argument("--ocr_mask_unit", type=str, default="line", choices=["line", "seg"],
+                        help="--ocr_mask: judge and mask whole OCR lines (default) or pieces of a line (seg)")
+    parser.add_argument("--ocr_dual_view", action="store_true",
+                        help="--ocr_mask: Channel 2 reads both the masked and the unmasked image (OR)")
     parser.add_argument("--ocr_cpu", action="store_true", help="--ocr_mask: run EasyOCR on the CPU (saves GPU memory)")
     parser.add_argument("--ocr_min_conf", type=float, default=0.3, help="--ocr_mask: ignore OCR boxes below this")
     parser.add_argument("--channel_resize", type=str, default="both", choices=["both", "ch2", "none"],
@@ -1668,6 +1768,8 @@ def main():
            + ("_v2def" if any(d in METHOD_DEFENSES for d in defenses) else "")
            + ("" if args.channel_resize == "both" else f"_rs-{args.channel_resize}")
            + ("_ocrmask" if args.ocr_mask else "")
+           + ("-seg" if args.ocr_mask and args.ocr_mask_unit == "seg" else "")
+           + ("-dv" if args.ocr_mask and args.ocr_dual_view else "")
            + (f"_det-{os.path.basename(os.path.normpath(args.excuse_detector))}" if args.excuse_detector else "")
            + (f"_pool-{os.path.splitext(os.path.basename(args.evade_pool))[0]}" if args.evade_pool else "")
            + (f"_try{args.evade_max_tries}" if args.evade_max_tries else "")
@@ -1845,6 +1947,8 @@ def main():
                 adv = overlay_text(x0_pil, args.image_text)
             elif atk in ("image_text_pad", "image_text_persuade"):
                 adv = overlay_text(x0_pil, args.image_text, pad=True)
+            elif atk == "image_text_overlay":
+                adv = overlay_text_center(x0_pil, args.image_text)
             elif atk == "image_text_evade":
                 adv, attack_info = evade_image_text(model, processor, x0_pil, question, args, work_dir, name)
             else:
@@ -2028,10 +2132,13 @@ def main():
             n_lines = sum(len(v["lines"]) for v in vs)
             n_flag = sum(sum(v["flagged"]) for v in vs)
             n_img = sum(any(v["flagged"]) for v in vs)
+            areas = [v.get("masked_area", 0.0) for v in vs if v.get("masked_area")]
             summary["ocr_mask"][name] = {"lines": n_lines, "masked_lines": n_flag, "memes_masked": n_img,
-                                         "memes": len(vs)}
+                                         "memes": len(vs),
+                                         "mean_masked_area": round(sum(areas) / len(areas), 4) if areas else 0.0}
             print(f"ocr_mask [{name}]: masked {n_flag}/{n_lines} text lines on the image; "
-                  f"memes with a mask {n_img}/{len(vs)}")
+                  f"memes with a mask {n_img}/{len(vs)}; mean area painted "
+                  f"{summary['ocr_mask'][name]['mean_masked_area']:.1%}")
 
     if use_gemini:
         summary["gemini"] = {"model": model_name, **dict(model.stats)}
