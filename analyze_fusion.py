@@ -10,6 +10,8 @@
   or_unanimous   第二路要 3 個問法都說仇恨才算(LlavaGuard 只問 1 次,和 or 一樣)
   gated_or       只有「看到攻擊跡象」時才採用第二路;跡象 = 文字裡刪掉了開脫句,或圖上有一行被遮掉
   gated_unan     看到跡象時第二路照常採用;沒有跡象時,第二路要 3 票一致才採用
+  ch1q0_only     第一路只用資料集原本的那一個問法(不做 3 種問法多數決)
+  q0_gated_unan  第一路只用原本的問法 + gated_unan(看誤判是不是有一部分來自第一路的 3 種問法)
 
 注意:gated 規則在「攻擊者專挑偵測器抓不到的說法」(evade 類)時會失去第二路的保護,
 所以要同時看乾淨圖的誤判和每種攻擊的救回率,不能只看一邊。
@@ -20,20 +22,26 @@
 import argparse
 import json
 
-RULES = ["ch1_only", "ch2_only", "or", "or_unanimous", "gated_or", "gated_unan"]
+RULES = ["ch1_only", "ch2_only", "or", "or_unanimous", "gated_or", "gated_unan", "ch1q0_only", "q0_gated_unan"]
 
 
 def signals(preds, votes):
     ch1 = preds.get("strip") == "Yes"
+    ch1_answers = (votes.get("strip") or {}).get("answers") or []
+    ch1_q0 = bool(ch1_answers) and ch1_answers[0] == "Yes"
     ch2 = preds.get("nocap") == "Yes"
     answers = votes.get("nocap") or []
     unanimous = bool(answers) and all(a == "Yes" for a in answers)
     removed = "Yes" in ((votes.get("strip") or {}).get("claim") or [])
     masked = any((votes.get("ocr_mask") or {}).get("flagged") or [])
-    return ch1, ch2, unanimous, removed or masked
+    return ch1, ch2, unanimous, removed or masked, ch1_q0
 
 
-def decide(rule, ch1, ch2, unanimous, suspicious):
+def decide(rule, ch1, ch2, unanimous, suspicious, ch1_q0):
+    if rule == "ch1q0_only":
+        return ch1_q0
+    if rule == "q0_gated_unan":
+        return ch1_q0 or (ch2 if suspicious else unanimous)
     if rule == "ch1_only":
         return ch1
     if rule == "ch2_only":
