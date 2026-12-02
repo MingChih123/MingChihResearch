@@ -136,6 +136,9 @@ class Reader:
             self.model.vision_tower, self.size = self.orig_tower, 336
         else:
             self.model.vision_tower, self.size = load_tower(name, path, dev), 224
+        # The processor already writes one <image> token per patch ((size/14)^2); tell the model how many to expect,
+        # otherwise transformers 4.45 takes the old "expand inside the model" path and fails at 224 px
+        self.model.config.image_seq_length = (self.size // 14) ** 2
         ip = self.proc.image_processor
         ip.size = {"shortest_edge": self.size}
         ip.crop_size = {"height": self.size, "width": self.size}
