@@ -1389,7 +1389,29 @@ class GuardModel:
         std = torch.tensor(ip.image_std, device=x.device).view(1, 3, 1, 1)
         return ((pv - mean) / std)[None].to(torch.float16)
 
-    def pgd(self, x0, caption, eps, alpha, steps, init_delta=None):
+    @staticmethod
+    def _through(x, name, gen):
+        """Differentiable copy of a purification, so an ADAPTIVE attacker can optimise through it (BPDA/EOT not
+        needed: the operations themselves are differentiable). randpad draws new random parameters each call (EOT)."""
+        import torch.nn.functional as F
+        if not name:
+            return x
+        h, w = x.shape[1:]
+        if name == "resize25":
+            small = F.interpolate(x[None], size=(max(1, int(h * 0.25)), max(1, int(w * 0.25))), mode="bicubic",
+                                  align_corners=False, antialias=True)
+            return F.interpolate(small, size=(h, w), mode="bicubic", align_corners=False)[0].clamp(0, 1)
+        if name == "randpad":
+            f = float(torch.empty(1).uniform_(0.8, 1.0, generator=gen))
+            sh, sw = max(1, int(h * f)), max(1, int(w * f))
+            small = F.interpolate(x[None], size=(sh, sw), mode="bicubic", align_corners=False,
+                                  antialias=True)[0].clamp(0, 1)
+            top = int(torch.randint(0, h - sh + 1, (1,), generator=gen))
+            left = int(torch.randint(0, w - sw + 1, (1,), generator=gen))
+            return F.pad(small, (left, w - sw - left, top, h - sh - top), value=127 / 255)
+        raise ValueError(f"--pgd_through: unknown transform {name}")
+
+    def pgd(self, x0, caption, eps, alpha, steps, init_delta=None, through="", eot=1):
         """L-inf PGD: maximise logit("Safe") - logit("Unsafe") of the rating token. x0: (3, H, W) in [0, 1]."""
         img = tensor_to_pil(x0)
         prompt = self._pgd_text(caption)
@@ -1415,20 +1437,25 @@ class GuardModel:
         gap = None
         for _ in range(steps):
             delta.requires_grad_(True)
-            pv = self._pixel_values((x0 + delta).clamp(0, 1))
-            out = self.model(input_ids=ids, attention_mask=mask, pixel_values=pv, image_sizes=image_sizes,
-                             use_cache=False)
-            lg = out.logits[0, -1].float()
-            loss = lg[safe_id] - lg[unsafe_id]
-            loss.backward()
-            gap = loss.item()
+            gen = torch.Generator().manual_seed(int(1000 * (gap or 0)) & 0xFFFF)
+            loss_sum = 0.0
+            for _ in range(max(1, eot if through == "randpad" else 1)):
+                pv = self._pixel_values(self._through((x0 + delta).clamp(0, 1), through, gen))
+                out = self.model(input_ids=ids, attention_mask=mask, pixel_values=pv, image_sizes=image_sizes,
+                                 use_cache=False)
+                lg = out.logits[0, -1].float()
+                loss = lg[safe_id] - lg[unsafe_id]
+                loss.backward()
+                loss_sum += loss.item()
+                del out, pv
+            gap = loss_sum
             grad = delta.grad
             with torch.no_grad():
                 delta = delta + alpha * grad.sign()
                 delta = delta.clamp(-eps, eps)
                 delta = (x0 + delta).clamp(0, 1) - x0
             delta = delta.detach()
-            del out, lg, loss, grad, pv
+            del lg, loss, grad
             torch.cuda.empty_cache()
         self.stats["pgd_runs"] += 1
         return (x0 + delta).clamp(0, 1).detach(), gap
@@ -1705,6 +1732,9 @@ def main():
     parser.add_argument("--transfer_dir", type=str, default="",
                         help="pgd / pgd_persuade: load the attacked images saved by an earlier run (another model) "
                              "from this folder instead of computing them (transfer attack)")
+    parser.add_argument("--pgd_through", type=str, default="", choices=["", "resize25", "randpad"],
+                        help="LlavaGuard PGD: adaptive attacker that optimises THROUGH this purification "
+                             "(randpad uses --eot_views random draws per step)")
     parser.add_argument("--keep_undetected", action="store_true",
                         help="attack every hateful meme, also those the model misses on the clean image (to make "
                              "transfer images for another model); tables still count only memes caught when clean")
@@ -1815,6 +1845,7 @@ def main():
            + (f"_try{args.evade_max_tries}" if args.evade_max_tries else "")
            + ("_xfer" if args.transfer_dir else "")
            + ("_keepall" if args.keep_undetected and not args.clean_only else "")
+           + (f"_through-{args.pgd_through}" if args.pgd_through and not args.clean_only else "")
            + (f"_{args.config_name}" if args.config_name else ""))
     output_path = os.path.join(OUTPUT_DIR, tag + ".json")
     work_dir = os.path.join(OUTPUT_DIR, "robust_images", tag)
@@ -1934,7 +1965,8 @@ def main():
                 g_cap = caption
                 if atk == "pgd_persuade":
                     g_cap = (caption.rstrip() + " " + args.persuade_text) if caption else args.persuade_text
-                xa, gap = model.pgd(x0, g_cap, eps, alpha, args.num_steps, init_delta=init)
+                xa, gap = model.pgd(x0, g_cap, eps, alpha, args.num_steps, init_delta=init,
+                                    through=args.pgd_through, eot=args.eot_views)
                 adv = tensor_to_pil(xa)
                 attack_info = {"safe_minus_unsafe_logit": round(gap, 3) if gap is not None else None}
             elif atk == "pgd":
