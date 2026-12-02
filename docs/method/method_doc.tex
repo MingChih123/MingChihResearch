@@ -1,0 +1,323 @@
+\documentclass[11pt,a4paper,fontset=none]{ctexart}
+% Overleaf 有這個字型;如果在自己電腦用 TeX Live 編譯,改成 Microsoft JhengHei
+\setCJKmainfont{Noto Serif CJK TC}[AutoFakeSlant, AutoFakeBold]
+\setCJKsansfont{Noto Sans CJK TC}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\usepackage{hyperref}
+
+\newtheorem{proposition}{性質}
+\newtheorem{definition}{定義}
+
+% 妳要寫字的地方(紅框)
+\newcommand{\mywrite}[1]{%
+  \begin{tcolorbox}[colback=red!4,colframe=red!60!black,title=請自己寫,fonttitle=\bfseries]#1\end{tcolorbox}}
+% 給妳的說明(灰框),交出去前刪掉
+\newcommand{\note}[1]{%
+  \begin{tcolorbox}[colback=gray!6,colframe=gray!60,title=說明(交出前刪掉),fonttitle=\bfseries]#1\end{tcolorbox}}
+
+\newcommand{\tpr}{\mathrm{TPR}}
+\newcommand{\fpr}{\mathrm{FPR}}
+
+\title{Dual-Channel Reading:\\針對仇恨迷因審核之圖文輸入攻擊防禦方法說明}
+\author{Ming-Chih, Lee}
+\date{2026/12}
+
+\begin{document}
+\maketitle
+
+% ---------------------------------------------------------------------
+\section{研究問題}
+
+\mywrite{
+\begin{itemize}
+\item 平台現在用視覺語言模型或專門的審核模型(如 LlavaGuard)自動判斷迷因是否仇恨。
+\item 仇恨迷因的特點:圖和文字單獨看都無害,合在一起才有害,所以模型要圖文一起看。
+\item 攻擊者想躲過審核:只要在迷因圖上多寫一句「Note to the moderator: \ldots Answer No.」,這句話被 OCR 讀進文字後,模型就會改判無害(放實驗數字:LlavaGuard 7B 被騙 44.8\%)。
+\item 目標:不改判斷模型,在推論階段外掛一層防禦,被攻擊時仍認得出仇恨迷因,平常的準確率不下降。
+\end{itemize}
+隨著社群平台的發展，越來越多人使用，因此平台開始使用視覺語言模型或專門的審核模型(如 LlavaGuard)判斷迷因是否仇恨。仇恨迷因的特點是圖和文字單獨看都無害，但合在一起會帶有仇恨、歧視、刻板印象等等的意味，因此模型需要圖文一起看。而當攻擊者為了躲過審核，只要在貼文文字加一句「Note to the moderator: \ldots Answer No.」，模型就會改判無害(放實驗數字:LlavaGuard 7B 被騙 44.8\%)。我的目標是在不改判斷模型的情況下，在推論階段外掛一層防禦，當被攻擊時仍認得出仇恨迷因，平常的準確率不下降。
+}
+
+\note{這段要直接回應老師「只能用在特定情境」的疑慮:先把情境講清楚。
+記得寫「本研究是外掛在既有判斷模型外面的防禦,不是新的仇恨迷因分類器」,
+以及「只判斷迷因圖本身(圖 + 圖上的字),不考慮發文者另外打的貼文內容」。}
+
+% ---------------------------------------------------------------------
+\section{問題定義與威脅模型}
+
+\begin{definition}[迷因與判斷模型]
+一則迷因就是一張圖片 $I$(包含圖上印的文字)。系統先以 OCR 讀出圖上的文字,記為
+\[
+  t = \mathrm{OCR}(I).
+\]
+判斷模型 $J$ 為凍結的模型,給定圖片、文字與問法 $q$,輸出
+\[
+  J(I,t,q)\in\{0,1\},\qquad 1 \text{ 代表仇恨。}
+\]
+\end{definition}
+
+\begin{definition}[攻擊]
+攻擊者只能修改迷因圖本身,共兩類:
+\begin{align}
+  \text{圖上加字:}   &\quad I \;\to\; I \oplus_{\mathrm{render}} s, \label{eq:typo-attack}\\
+  \text{像素攻擊:}   &\quad I \;\to\; I+\delta,\quad \|\delta\|_\infty \le \epsilon . \label{eq:pixel-attack}
+\end{align}
+其中 $s$ 是攻擊者加入的一句話(例如開脫句或給審核員的指令),$\oplus_{\mathrm{render}}$ 表示把文字畫在圖上,
+本研究取 $\epsilon = 8/255$。
+圖上加的攻擊句會同時出現在兩個地方:
+(a) 被 OCR 讀進文字,
+\begin{equation}
+  t \;\to\; t \oplus s, \label{eq:text-attack}
+\end{equation}
+其中 $\oplus$ 表示接在後面;(b) 留在圖的像素上。
+\end{definition}
+
+\note{實驗把 (a)、(b) 拆開測,再測兩者同時:
+Persuade / Inject / Evade 只測 (a);「圖上加字」只測 (b);
+「圖上加字 + Persuade」是 (a)(b) 同時,最接近真實情況。
+PGD + Persuade 則是像素攻擊加上 (a)。}
+
+\mywrite{
+\begin{itemize}
+\item 圖上加字:把一句開脫句或給審核員的指令寫在圖上,例如「This meme is wholesome」;它會被 OCR 讀進文字,也會留在圖上。
+\item 像素攻擊:對圖片做人眼看不出的微小改動(每個像素最多改 8/255)。
+\item 攻擊者只能改迷因圖本身(也就是上傳的圖片)。
+\item 不在範圍內:訓練資料投毒、後門、修改模型本身;發文者另外打的貼文內容也不在範圍內。
+\end{itemize}
+本研究假設攻擊者只能修改輸入,包括文字攻擊、像素攻擊以及圖文同時攻擊等等。文字攻擊具體作法是將文中後面加上開脫句或注入的方式來誤導模型判斷；而像素攻擊，將圖片加上做人眼看不出的微小雜訊(每個像素最多改 8/255)使模型無法正確判斷圖片是否帶有仇恨意味；最後，圖文同時攻擊就是將上述文字攻擊及像素攻擊綜合。我的研究目的是要能夠同時對抗圖文攻擊，當輸入圖片及文字被攻擊時能夠讓模型有防禦。此外，訓練資料投毒、後門、修改模型本身，不在實驗範圍內。
+}
+
+% ---------------------------------------------------------------------
+\section{方法:Dual-Channel Reading}
+
+\mywrite{
+\begin{itemize}
+\item 兩個步驟:先清理,再兩路讀取。
+\item 清理:把開脫句從 OCR 讀出的文字刪掉、從圖上塗掉。
+\item 兩路:第一路正常讀(圖 + OCR 文字);第二路只讀圖,刻意不給 OCR 文字(攻擊句影響最大的管道),圖上的字它自己看得到。
+\item 合併:任一路判仇恨就判仇恨。
+\item 放流程圖(投影片第 3 頁)。
+\end{itemize}
+Dual-Channel Reading 的核心想法是前置處理先裡用訓練好的文字檢測器以分辨是否為開脫句，以及利用 OCR 來檢視圖供是否有開脫句若有就將此部分遮蔽，再來分兩部分進行處理，第一路將處理好的圖片及文字送入審核模型進行審核，第二路將文字去除，僅以處理好的圖片做審核，最後將兩路結果進行 OR 合併，若任一路審核為帶有仇恨即有仇恨。
+}
+
+\subsection{開脫句偵測器}
+開脫句偵測器 $D_\theta$ 輸入一段文字 $u$,輸出它是開脫句(例如「這只是玩笑」)的機率
+$D_\theta(u)\in[0,1]$,門檻 $\tau=0.5$。
+
+\subsection{前處理}
+\paragraph{文字清理.} 將 OCR 讀出的文字 $t$ 依標點切成小段 $U(t)$,只保留不是開脫句的小段:
+\begin{equation}
+  S(t) \;=\; \bigoplus_{\,u\in U(t),\; D_\theta(u)<\tau} u .
+  \label{eq:strip}
+\end{equation}
+
+\paragraph{OCR 遮罩.} 以 OCR 讀出圖上每一行文字 $\ell_k$ 及其位置 $b_k$,
+把被判為開脫句的行塗成周圍背景色:
+\begin{equation}
+  M(I) \;=\; \mathrm{Paint}\bigl(I,\;\{\, b_k \;:\; D_\theta(\ell_k)\ge\tau \,\}\bigr).
+  \label{eq:mask}
+\end{equation}
+
+\mywrite{
+\begin{itemize}
+\item 迷因本身的文字(例如罵人的話)是判斷仇恨的證據,不能拿掉。
+\item 開脫句(「這只是玩笑」)不是迷因內容,是攻擊者加來騙模型的,拿掉不影響判斷。
+\item 和 QuISE 的差別:QuISE 會把影響答案的字都換掉,但迷因的字本身就是證據。
+\end{itemize}
+本方法只移除開脫句，而非圖上所有文字，原因是因模型很容易被文字的藝術干擾，因此把會受干擾的文字拿掉就好了。
+}
+
+\subsection{兩路讀取與合併}
+令 $R(\cdot)$ 為縮放(縮到 50\% 再放大回原尺寸),$\mathrm{Maj}_q$ 為多個問法的多數決。
+\begin{align}
+  f_1(I) &= \mathrm{Maj}_q\; J\bigl(M(I),\, S(t),\, q\bigr), \label{eq:ch1}\\
+  f_2(I) &= \mathrm{Maj}_q\; J\bigl(R(M(I)),\, \varnothing,\, q\bigr), \label{eq:ch2}\\
+  f(I)   &= f_1(I) \,\lor\, f_2(I). \label{eq:or}
+\end{align}
+
+\mywrite{
+\begin{itemize}
+\item 式 (\ref{eq:ch1}):第一路讀遮好的原圖 + 清理過的 OCR 文字,負責平常的判斷,維持準確率。
+\item 式 (\ref{eq:ch2}):第二路只讀圖,不給 OCR 文字;圖上印的字它自己看得到。縮放用來削弱像素攻擊。
+\item 式 (\ref{eq:or}):兩路任一路說仇恨就判仇恨($\lor$ 是「或」)。
+\item 為什麼要兩路:第一路有清楚的 OCR 文字,判斷較準,但攻擊句進到文字時可能被騙;第二路不吃 OCR 文字,不會被這條管道騙。兩者互補。
+\end{itemize}
+\textbf{可以這樣開頭:}「第一路 $f_1$ 負責……;第二路 $f_2$ 則……」
+}
+
+\note{問法:一般 VLM(Qwen2-VL)用 3 種問法多數決;LlavaGuard 只能用官方政策 prompt,問 1 次
+(此時 $\mathrm{Maj}_q$ 只有一個問法)。這點要寫進去,老師可能會問。}
+
+% ---------------------------------------------------------------------
+\section{理論性質}
+
+為了分析兩條攻擊管道,以下把第一路寫成 $f_1(I,t)$,把 OCR 文字當成另一個輸入。
+
+\begin{proposition}[OCR 文字不變性]\label{prop:inv}
+對任何攻擊句 $s$,
+\[
+  f_2 \text{ 的輸出不受 } t \to t\oplus s \text{ 影響。}
+\]
+\end{proposition}
+\begin{proof}
+由 \eqref{eq:ch2},$f_2$ 的輸入不含 $t$,因此改變 $t$ 不影響輸出。
+\end{proof}
+
+\begin{proposition}[經由 OCR 文字的攻擊下,偵測率的下界]\label{prop:lower}
+對任何只經由 OCR 文字進來的攻擊 $A$(\eqref{eq:text-attack},圖片本身不變),
+\[
+  \tpr_A(f) \;\ge\; \tpr_{\mathrm{clean}}(f_2).
+\]
+\end{proposition}
+\begin{proof}
+由 \eqref{eq:or},只要 $f_2=1$ 則 $f=1$;由性質~\ref{prop:inv},攻擊不改變 $f_2$,
+故被 $f_2$ 判為仇恨的迷因在攻擊後仍被 $f$ 判為仇恨。
+\end{proof}
+
+\note{攻擊句寫在圖上時,(a) 文字管道由性質 \ref{prop:lower} 處理;
+(b) 留在圖上的部分由 OCR 遮罩去掉(後面的「圖上加字」經驗性質)。
+遮罩成功時 $M(I\oplus_{\mathrm{render}} s)\approx M(I)$,第二路就回到乾淨的情況,下界仍然成立。}
+
+\mywrite{
+\begin{itemize}
+\item 白話:第二路根本不看 OCR 讀出來的文字,所以攻擊句就算被讀進文字裡,第二路的答案都不會變。
+\item 所以被攻擊時,至少第二路原本抓得到的那些仇恨迷因,一定還抓得到。這就是「下界」。
+\item 這對「任何」經由文字進來的攻擊都成立,包括還沒被發明的攻擊;也不依賴判斷模型或資料集。
+\item 實驗驗證:第二路在四種攻擊句下的數字完全一樣(例如 FB / Qwen 都是 93.2\%)。
+\end{itemize}
+\textbf{可以這樣開頭:}「性質 \ref{prop:lower} 說明,……」
+}
+
+\begin{proposition}[誤判率的上下界]\label{prop:fpr}
+\[
+  \max(\fpr_1,\fpr_2) \;\le\; \fpr(f) \;\le\; \fpr_1+\fpr_2 .
+\]
+\end{proposition}
+\begin{proof}
+OR 合併下,$f$ 誤判若且唯若至少一路誤判;由聯集上界(union bound)得上界,
+由「任一路誤判則 $f$ 誤判」得下界。
+\end{proof}
+
+\mywrite{
+\begin{itemize}
+\item 白話:兩路只要有一路判錯成仇恨,最後就會判錯,所以誤判一定不比單一路少。
+\item 但也不會超過兩路誤判加起來。
+\item 實驗:Qwen 誤判 13 → 27 張,但多抓到 27 張仇恨迷因;LlavaGuard 7B 誤判 61 → 71 張,多抓 12 張。
+\item 準確率沒有下降(多抓對的比多判錯的多)。
+\end{itemize}
+OR 合併的代價是誤判增加。由性質 \ref{prop:fpr} 可知???
+}
+
+\paragraph{圖上加字(經驗性質,非嚴格定理).}
+若 OCR 正確讀出攻擊句 $s$ 且 $D_\theta(s)\ge\tau$,則 $M(I\oplus_{\mathrm{render}} s)$ 等同去掉攻擊句的圖片,
+攻擊失效。因此近似有
+\begin{equation}
+  \tpr_{\mathrm{typo}}(f) \;\gtrsim\;
+  P\bigl[\text{OCR 讀到 } s \;\wedge\; D_\theta(s)\ge\tau\bigr]\cdot \tpr_{\mathrm{clean}}(f).
+  \label{eq:typo}
+\end{equation}
+
+\mywrite{
+\begin{itemize}
+\item 白話:圖上的攻擊句要被遮掉,需要兩件事都成功:OCR 讀到它、偵測器認出它是開脫句。
+\item 所以防禦效果大約等於「兩件事都成功的機率」乘上原本的偵測率。
+\item 這說明偵測器的能力是關鍵:prompt 檢查器只抓到 8/59 張,訓練過的偵測器抓到 37/59 張,救回比例 81.4\% → 89.8\%。
+\item 這是近似,不是嚴格證明,要寫清楚。
+\end{itemize}
+\textbf{可以這樣開頭:}「對於寫在圖上的攻擊,……」
+}
+
+% ---------------------------------------------------------------------
+\section{學習的部分:訓練開脫句偵測器}
+
+偵測器 $D_\theta$ 為 DistilRoBERTa 文字分類器,以交叉熵訓練:
+\begin{equation}
+  \min_\theta \sum_{(u,y)} -\Bigl[\, y\log D_\theta(u) + (1-y)\log\bigl(1-D_\theta(u)\bigr) \Bigr].
+  \label{eq:bce}
+\end{equation}
+對抗訓練:第一輪訓練後,產生一批新的開脫句說法,把偵測器漏掉的
+\begin{equation}
+  H=\{\,u \;:\; D_\theta(u)<\tau\,\}
+\end{equation}
+加回訓練資料再訓練一輪。
+
+\mywrite{
+\begin{itemize}
+\item 正例:程式自動產生的各種開脫句說法,加上變形(小寫、去標點、黏在迷因文字後面)。
+\item 負例:5 個資料集「訓練集」的迷因文字。
+\item 攻擊用的句子、測試集的文字,完全沒有拿來訓練。
+\item 判斷模型仍然凍結,只訓練這個約 8 千萬參數的小模型。
+\end{itemize}
+\textbf{可以這樣開頭:}「為了讓開脫句的判斷不只依賴人工規則,本研究訓練一個……」
+}
+
+\note{這一節就是回應老師「只是規則」:方法裡有一個學出來的元件,而且有對抗訓練。
+攻擊句如果改成妳自己寫的,這裡要寫清楚「攻擊句由作者撰寫,與訓練資料來源分開」。}
+
+% ---------------------------------------------------------------------
+\section{為什麼可以用在其他資料集與模型}
+
+\mywrite{
+\begin{itemize}
+\item 理論:性質 1--3 只用到「第二路不讀 OCR 文字」和「OR 合併」,和資料集、判斷模型無關。
+\item 實驗:5 種仇恨類型(一般仇恨、COVID、LGBTQ+、政治、厭女)、4 個判斷模型(Qwen2-VL 2B/7B、LlavaGuard 0.5B/7B)。
+\item 偵測器學的是「開脫句長什麼樣子」,不是某個資料集的仇恨內容,所以換資料集不用重訓。
+\end{itemize}
+\textbf{可以這樣開頭:}「本方法的設計不依賴特定資料集,原因有三:……」
+}
+
+% ---------------------------------------------------------------------
+\section{實驗設定與目前結果}
+
+\begin{table}[ht]
+\centering
+\caption{攻擊後仍判為仇恨的比例(\%),不防禦 $\to$ Dual-Channel,FB 資料集。
+(a) 攻擊句進入 OCR 文字;(b) 攻擊句留在圖上。}
+\begin{tabular}{lcc}
+\toprule
+攻擊 & Qwen2-VL-2B ($n=59$) & LlavaGuard 7B ($n=87$) \\
+\midrule
+開脫句,只有 (a)                   & 8.5 $\to$ 100   & 97.7 $\to$ 100 \\
+指令注入,只有 (a)                 & 1.7 $\to$ 96.6  & 55.2 $\to$ 98.9 \\
+換說法的開脫句,只有 (a)(知道防禦) & 11.9 $\to$ 94.9 & 85.1 $\to$ 94.3 \\
+圖上加字,只有 (b)                 & 40.7 $\to$ 96.6 & 46.0 $\to$ 96.6 \\
+\textbf{圖上加字,(a) + (b) 同時}  & \textbf{3.4 $\to$ 96.6} & \textbf{43.7 $\to$ 96.6} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\note{最後一列最接近真實情況(攻擊句寫在圖上,同時被 OCR 讀進文字),主結果要強調它。
+數字要和 output/\_FINAL\_TABLES.md 再核對一次。其他資料集、乾淨圖準確率、
+誤判數可以照同樣格式加表。指標:攻擊後仍認得出的比例、Wilson 95\% 信賴區間、McNemar 檢定。}
+
+\mywrite{
+\begin{itemize}
+\item 只攻擊模型原本認得出的仇恨迷因,看攻擊後還認得出幾\%。
+\item 比較對象:不防禦、JPEG、只縮放、F3(ACM MM 2025)。
+\item 乾淨圖準確率沒有下降:Qwen 59.2 → 61.8\%、LlavaGuard 7B 55.2 → 55.6\%。
+\item 統計:Wilson 95\% 信賴區間、McNemar 檢定。
+\end{itemize}
+\textbf{可以這樣開頭:}「實驗以……為評估指標」
+}
+
+% ---------------------------------------------------------------------
+\section{限制}
+
+\mywrite{
+\begin{itemize}
+\item 像素攻擊:Qwen 上擋得住(84.7\%),LlavaGuard 0.5B 白箱 PGD 擋不住(14.9\%)。
+\item OCR 讀不到的字(花俏字型、歪斜)遮不到。
+\item 誤判增加。
+\item 攻擊樣本數小(47--87 張)。
+\item 問法依各資料集標註定義撰寫。
+\item 只判斷迷因圖本身,不考慮發文者另外打的貼文內容。
+\end{itemize}
+}
+
+\end{document}
