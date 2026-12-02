@@ -17,7 +17,7 @@
   fare4 / fare2 / tecoa4  強健的 CLIP(224 px),要先下載權重(.pt),用 --fare4 等參數給路徑
 
 用法(CMD,專案根目錄):
-  python test_robust_reader.py --fare4 models\\fare_eps_4.pt
+  python test_robust_reader.py --fare4 hf            (自動從作者的 HuggingFace 下載)
   python test_robust_reader.py --fare4 models\\fare_eps_4.pt --pgd 3 --eps 4
 權重下載:https://github.com/chs20/RobustVLM 的 README,ViT-L/14 那一列的 FARE⁴(fare_eps_4.pt,約 1.1 GB)。
 """
@@ -73,13 +73,39 @@ def convert_openclip_visual(sd):
     return out
 
 
+HF_REPOS = {"fare4": "chs20/fare4-clip", "fare2": "chs20/fare2-clip",
+            "tecoa4": "chs20/tecoa4-clip", "tecoa2": "chs20/tecoa2-clip"}
+
+
+def read_checkpoint(name, path):
+    """path = a local .pt file, or "hf" to download the open_clip checkpoint from the authors' HuggingFace page."""
+    if path != "hf":
+        return torch.load(path, map_location="cpu")
+    from huggingface_hub import hf_hub_download, list_repo_files
+    repo = HF_REPOS[name]
+    try:
+        files = list_repo_files(repo)
+    except Exception as e:
+        raise SystemExit(f"Could not open https://huggingface.co/{repo} ({e}). Download the .pt file from the "
+                         "'Link' column of the RobustVLM README instead and pass its path.")
+    pick = ([f for f in files if f.endswith(".safetensors")] + [f for f in files if f.endswith((".bin", ".pt"))])
+    if not pick:
+        raise SystemExit(f"No weight file in {repo}: {files}")
+    local = hf_hub_download(repo, pick[0])
+    print(f"[{name}] using {repo}/{pick[0]}", flush=True)
+    if local.endswith(".safetensors"):
+        from safetensors.torch import load_file
+        return load_file(local)
+    return torch.load(local, map_location="cpu")
+
+
 def load_tower(name, path, device):
     from transformers import CLIPVisionConfig, CLIPVisionModel
     if name == "clip224":
         tower = CLIPVisionModel.from_pretrained(CLIP224_ID, torch_dtype=torch.float16)
     else:
         tower = CLIPVisionModel(CLIPVisionConfig.from_pretrained(CLIP224_ID))
-        ckpt = torch.load(path, map_location="cpu")
+        ckpt = read_checkpoint(name, path)
         if isinstance(ckpt, dict) and "state_dict" in ckpt:
             ckpt = ckpt["state_dict"]
         missing, unexpected = tower.load_state_dict(convert_openclip_visual(ckpt), strict=False)
@@ -188,7 +214,7 @@ def main():
     ap.add_argument("--dataset_root", default="FB")
     ap.add_argument("--n", type=int, default=20, help="memes to test (half hateful, half not)")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--fare4", default="", help="path to fare_eps_4.pt")
+    ap.add_argument("--fare4", default="", help='path to fare_eps_4.pt, or "hf" to download it from HuggingFace')
     ap.add_argument("--fare2", default="", help="path to fare_eps_2.pt")
     ap.add_argument("--tecoa4", default="", help="path to tecoa_eps_4.pt")
     ap.add_argument("--skip_baselines", action="store_true", help="do not run orig336 / clip224")
