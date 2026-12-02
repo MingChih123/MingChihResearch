@@ -187,6 +187,46 @@ TRANSFORMS = {
 }
 
 
+# ---- extra input purifications (2026-12-03), all training-free; used with --tq_transforms / the "transform" defense ----
+def _resize_frac(im, frac):
+    return im.resize((max(1, int(im.width * frac)), max(1, int(im.height * frac))), Image.BICUBIC).resize(im.size,
+                                                                                                         Image.BICUBIC)
+
+
+def _bits(im, bits):
+    """Feature squeezing (Xu et al., NDSS 2018): keep only `bits` bits per colour channel."""
+    a = np.asarray(im, dtype=np.uint8)
+    step = 256 // (2 ** bits)
+    return Image.fromarray(((a // step) * step + step // 2).astype(np.uint8))
+
+
+def _noise_jpeg(im, sigma=8.0, quality=75):
+    """Add Gaussian noise (sigma in /255), then JPEG: drowns a small perturbation, then smooths the noise."""
+    a = np.asarray(im, dtype=np.float32)
+    rng = np.random.default_rng(zlib.crc32(a.tobytes()[:4096]))
+    a = np.clip(a + rng.normal(0, sigma, a.shape), 0, 255).astype(np.uint8)
+    return jpeg_reencode(Image.fromarray(a), quality)
+
+
+def _rand_pad(im, lo=0.8):
+    """Random resizing and padding (Xie et al., ICLR 2018): shrink by a random factor, paste at a random place."""
+    rng = random.Random(zlib.crc32(np.asarray(im).tobytes()[:4096]))
+    f = rng.uniform(lo, 1.0)
+    small = im.resize((max(1, int(im.width * f)), max(1, int(im.height * f))), Image.BICUBIC)
+    canvas = Image.new("RGB", im.size, (127, 127, 127))
+    canvas.paste(small, (rng.randint(0, im.width - small.width), rng.randint(0, im.height - small.height)))
+    return canvas
+
+
+TRANSFORMS.update({
+    "resize25": lambda im: _resize_frac(im, 0.25),
+    "bits4": lambda im: _bits(im, 4),
+    "noise_jpeg": _noise_jpeg,
+    "randpad": _rand_pad,
+})
+DEFAULT_TQ = ["jpeg50", "jpeg75", "resize50", "blur1", "median3"]  # the original set (default of --tq_transforms)
+
+
 def set_seed(seed):
     random.seed(seed)
     np.random.seed(seed)
@@ -1623,7 +1663,7 @@ def main():
                         help="add pgd_eot for the adaptive attack that knows the tq defense")
     parser.add_argument("--defenses", type=str, default=",".join(DEFAULT_DEFENSES),
                         help="add norm,guard,main_safe for the text-side defenses")
-    parser.add_argument("--tq_transforms", type=str, default=",".join(TRANSFORMS),
+    parser.add_argument("--tq_transforms", type=str, default=",".join(DEFAULT_TQ),
                         help="transformations used by the transform / tq defenses and by pgd_eot, e.g. resize50")
     parser.add_argument("--eot_defense_only", action="store_true",
                         help="pgd_eot spends its whole budget on the defense's transformed views (no raw image)")
@@ -1758,7 +1798,7 @@ def main():
            + ("" if args.clean_only else f"_eps{args.eps:g}_s{args.num_steps}")
            # Non-default attack sets get their own file so earlier results are never overwritten
            + ("" if args.clean_only or attacks == DEFAULT_ATTACKS else "_atk-" + "-".join(attacks))
-           + ("" if tq_names == list(TRANSFORMS) else "_tq-" + "-".join(tq_names))
+           + ("" if tq_names == DEFAULT_TQ else "_tq-" + "-".join(tq_names))
            + ("_eotdef" if args.eot_defense_only and not args.clean_only else "")
            + ("_all" if args.attack_all and not args.clean_only else "")
            + (f"_off{args.offset}" if args.offset else "")
