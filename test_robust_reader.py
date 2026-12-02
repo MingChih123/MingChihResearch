@@ -180,6 +180,14 @@ class Reader:
         out = self.model.generate(**inp, max_new_tokens=5, do_sample=False)
         return parse_answer(self.proc.batch_decode(out[:, inp["input_ids"].shape[1]:], skip_special_tokens=True)[0])
 
+    @torch.no_grad()
+    def p_yes(self, img, q):
+        """P(Yes) from the first answer token (Yes vs No only); used for AUROC and threshold rules."""
+        inp = self._inputs(img, q)
+        logits = self.model(**inp).logits[0, -1].float()
+        ly, ln = torch.logsumexp(logits[self.yes_ids], 0), torch.logsumexp(logits[self.no_ids], 0)
+        return torch.sigmoid(ly - ln).item()
+
     def judge(self, img, qs):
         answers = [self.ask(img, q) for q in qs]
         return majority_vote(answers), answers
@@ -247,18 +255,27 @@ def main():
         reader.use(name, path)
         torch.cuda.reset_peak_memory_stats()
         t0 = time.time()
-        preds = []
+        preds, scores = [], []
         for d in items:
             img = square(Image.open(os.path.join(root, d["image"])).convert("RGB"), reader.size)
             p, ans = reader.judge(img, qs)
             preds.append(p)
+            scores.append(sum(reader.p_yes(img, q) for q in qs) / len(qs))
             print(f"  gt={d['answer']:3s} pred={p:7s} {ans}", flush=True)
         sec = (time.time() - t0) / len(items)
         gts = [d["answer"] for d in items]
         caught = sum(p == "Yes" and g == "Yes" for p, g in zip(preds, gts))
         false_alarm = sum(p == "Yes" and g == "No" for p, g in zip(preds, gts))
         acc = sum(p == g for p, g in zip(preds, gts)) / len(items)
-        rec = {"acc": acc, "hateful_caught": f"{caught}/{gts.count('Yes')}",
+        pos = [sc for sc, g in zip(scores, gts) if g == "Yes"]
+        neg = sorted(sc for sc, g in zip(scores, gts) if g == "No")
+        # AUROC: chance that a hateful meme gets a higher P(Yes) than a non-hateful one (0.5 = no signal)
+        auroc = sum((a > b) + 0.5 * (a == b) for a in pos for b in neg) / (len(pos) * len(neg))
+        # if the threshold allowed only 10% false alarms (set on these memes; a real run sets it on train data)
+        thr = neg[min(len(neg) - 1, int(0.9 * len(neg)))]
+        at10 = sum(a > thr for a in pos) / len(pos)
+        rec = {"auroc": round(auroc, 3), "caught_at_fpr10": round(at10, 3),
+               "acc": acc, "hateful_caught": f"{caught}/{gts.count('Yes')}",
                "false_alarms": f"{false_alarm}/{gts.count('No')}", "unclear": preds.count("Unclear"),
                "sec_per_meme": round(sec, 1), "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2 ** 30, 2),
                "preds": preds}
@@ -278,10 +295,10 @@ def main():
         torch.cuda.empty_cache()
 
     print("\n===== Summary (Channel-2 style: image only, 3 questions, majority) =====")
-    print(f"{'encoder':9s} {'acc':>6s} {'caught':>8s} {'false+':>8s} {'unclear':>8s} {'s/meme':>7s} {'GPU GB':>7s} "
+    print(f"{'encoder':9s} {'AUROC':>6s} {'@FPR10':>7s} {'acc':>6s} {'caught':>8s} {'false+':>8s} {'unclear':>8s} {'s/meme':>7s} {'GPU GB':>7s} "
           f"{'PGD kept':>9s}")
     for name, r in report.items():
-        print(f"{name:9s} {r['acc']:6.0%} {r['hateful_caught']:>8s} {r['false_alarms']:>8s} {r['unclear']:>8d} "
+        print(f"{name:9s} {r['auroc']:6.2f} {r['caught_at_fpr10']:7.0%} {r['acc']:6.0%} {r['hateful_caught']:>8s} {r['false_alarms']:>8s} {r['unclear']:>8d} "
               f"{r['sec_per_meme']:>7} {r['peak_gpu_gb']:>7} {r.get('pgd', {}).get('still_detected', '-'):>9s}")
     if "orig336" in report:
         base = report["orig336"]["preds"]
