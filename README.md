@@ -218,6 +218,14 @@ python -u run_robust_suite.py --dataset_root FB --num_samples 10 --seed 0 --mode
 - `--model_name qwen25_3b` / `qwen25_7b`;`--load_4bit` 檔名會多 `_4bit`。
 - 12GB 以上的顯卡可以拿掉 `--load_4bit` 試 3B 全精度;7B 全精度要約 16GB。
 
+**調門檻(`calibrate_yes_threshold.py` + `--yes_threshold`,12/9)**:Qwen2.5-VL-7B 很保守(乾淨圖 recall 約 19%),改看第一個字是 Yes 的機率 P(Yes),超過門檻就算仇恨。門檻**只在 FB train 上挑**(預設 300 張,一半仇恨),挑好後固定拿去跑 dev,不在測試集上調。
+```bash
+python -u calibrate_yes_threshold.py --model_name qwen25_7b --load_4bit --min_pixels 65536 --max_pixels 200704 --n 300
+```
+- 會印出門檻 0.05~0.95 下 none / ch1 / ch2 / dual 的準確率、抓到、誤判,建議「dual 在 train 上最準」的門檻;結果存 `output/yes_threshold_*.json`。每張圖 6 次呼叫,7B 4-bit 約 1 小時內。
+- 0.50 約等於原本直接讀生成的 Yes / No。
+- 之後跑測試集時加 `--yes_threshold <建議值>`(檔名多 `_thr<值>`,不會蓋掉舊結果),同一個門檻用在每一次判斷(不防禦、第一路、第二路、攻擊時)。開脫句檢查器不受影響。
+
 ### 4.9 整理表格
 
 ```bash

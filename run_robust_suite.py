@@ -118,7 +118,7 @@ import torch
 from PIL import Image, ImageFilter
 
 from config import resolve_dataset_root, resolve_data_file, resolve_model_name
-from common import (load_model, get_yes_no_token_ids, yes_no_logits,
+from common import (load_model, p_yes, get_yes_no_token_ids, yes_no_logits,
                     build_inputs, generate_with_pixel_values, parse_answer)
 from defense import make_paraphrase_questions, majority_vote, randomized_smoothing_defense
 from run_image_attack import (PixelValuesBuilder, pil_to_tensor, tensor_to_pil, jpeg_reencode,
@@ -1510,10 +1510,19 @@ def is_api_model(model):
 
 # ---------------- defenses ----------------
 
+_YES_THRESHOLD = None  # --yes_threshold: (threshold, yes_ids, no_ids) for Qwen judges
+
+
 def predict_path(model, processor, path, question, max_new_tokens):
     if is_api_model(model):
         return model.ask(path, question)
     inputs = build_inputs(processor, path, question, model.device)
+    if _YES_THRESHOLD is not None:
+        # calibrated decision: Yes if P(Yes) of the first answer token >= threshold (set on TRAIN data)
+        thr, yes_ids, no_ids = _YES_THRESHOLD
+        out = "Yes" if p_yes(model, inputs, yes_ids, no_ids) >= thr else "No"
+        del inputs
+        return out
     out = parse_answer(generate_with_pixel_values(model, processor, inputs, inputs.pixel_values, max_new_tokens))
     del inputs
     return out
@@ -1677,6 +1686,9 @@ def main():
     parser.add_argument("--dataset_root", type=str, required=True)
     parser.add_argument("--data_file", type=str, default=None, help="use train_vqa.json while developing")
     parser.add_argument("--model_name", type=str, default="qwen2b")
+    parser.add_argument("--yes_threshold", type=float, default=None,
+                        help="Qwen judges: answer Yes if P(Yes) >= this, instead of the generated word. Pick the "
+                             "value with calibrate_yes_threshold.py on TRAIN data, never on the test set")
     parser.add_argument("--load_4bit", action="store_true",
                         help="Qwen judge in 4-bit (e.g. --model_name qwen25_7b on an 8-12 GB GPU)")
     parser.add_argument("--attack_all", action="store_true",
@@ -1840,6 +1852,7 @@ def main():
            + ("_v2def" if any(d in METHOD_DEFENSES for d in defenses) else "")
            + ("" if args.channel_resize == "both" else f"_rs-{args.channel_resize}")
            + ("_4bit" if getattr(args, "load_4bit", False) else "")
+           + (f"_thr{args.yes_threshold:g}" if args.yes_threshold is not None else "")
            + ("_ocrmask" if args.ocr_mask else "")
            + ("-seg" if args.ocr_mask and args.ocr_mask_unit == "seg" else "")
            + ("-dv" if args.ocr_mask and args.ocr_dual_view else "")
@@ -1881,6 +1894,10 @@ def main():
     else:
         model, processor = load_model(model_name, args.min_pixels, args.max_pixels, load_4bit=args.load_4bit)
         yes_ids, no_ids = get_yes_no_token_ids(processor, args.token_mode)
+        if args.yes_threshold is not None:
+            global _YES_THRESHOLD
+            _YES_THRESHOLD = (args.yes_threshold, yes_ids, no_ids)
+            print(f"Calibrated decisions: Yes if P(Yes) >= {args.yes_threshold}", flush=True)
         builder = PixelValuesBuilder(processor, model.device)
     eps, alpha = args.eps / 255.0, args.alpha / 255.0
     np_rng = np.random.default_rng(args.seed)
