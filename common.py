@@ -5,11 +5,19 @@ from qwen_vl_utils import process_vision_info
 
 
 def load_model(model_name="Qwen/Qwen2-VL-2B-Instruct",
-                min_pixels=256 * 28 * 28, max_pixels=512 * 28 * 28):
-    print(f"Loading model: {model_name} ...", flush=True)
-    model = Qwen2VLForConditionalGeneration.from_pretrained(
-        model_name, torch_dtype=torch.bfloat16, device_map={"": 0}
-    )
+               min_pixels=256 * 28 * 28, max_pixels=512 * 28 * 28, load_4bit=False):
+    """Qwen2-VL (transformers 4.45 works) or Qwen2.5-VL (needs a newer transformers, see README 4.8).
+    load_4bit: 4-bit weights (bitsandbytes) so a 7B model fits on an 8-12 GB GPU."""
+    print(f"Loading model: {model_name}{' (4-bit)' if load_4bit else ''} ...", flush=True)
+    if "Qwen2.5-VL" in model_name:
+        from transformers import Qwen2_5_VLForConditionalGeneration as ModelClass  # transformers >= 4.49
+    else:
+        ModelClass = Qwen2VLForConditionalGeneration
+    kw = {"torch_dtype": torch.bfloat16, "device_map": {"": 0}}
+    if load_4bit:
+        from transformers import BitsAndBytesConfig
+        kw["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16)
+    model = ModelClass.from_pretrained(model_name, **kw)
     for p in model.parameters():
         p.requires_grad_(False)
     model.eval()
@@ -93,4 +101,4 @@ def generate_with_pixel_values(model, processor, inputs, pixel_values, max_new_t
         out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)
     ]
     output_text = processor.batch_decode(generated_ids_trimmed, skip_special_tokens=True)[0]
-    return output_text
+    return output_text
