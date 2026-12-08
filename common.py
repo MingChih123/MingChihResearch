@@ -18,6 +18,11 @@ def load_model(model_name="Qwen/Qwen2-VL-2B-Instruct",
         from transformers import BitsAndBytesConfig
         kw["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16)
     model = ModelClass.from_pretrained(model_name, **kw)
+    # We always decode greedily (do_sample=False); the checkpoints ship sampling settings that only trigger a
+    # "temperature is set ... only used in sample-based generation" warning on every call. Greedy output is unchanged.
+    for attr in ("temperature", "top_p", "top_k"):
+        if hasattr(model.generation_config, attr):
+            setattr(model.generation_config, attr, None)
     for p in model.parameters():
         p.requires_grad_(False)
     model.eval()
