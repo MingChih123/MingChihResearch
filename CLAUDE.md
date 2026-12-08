@@ -169,10 +169,11 @@
 
 ## 9. 環境
 
-- Windows CMD,conda 環境 `pda`,Python 3.10,RTX 3070 8GB。專案在 `C:\Users\USER\Desktop\MChih_Exp\Exp\`,使用者用 `git pull` 更新(改動要開 PR 到 main,她合併後才拿得到)。
+- Windows CMD,conda 環境 `pda`,**Python 3.8**(12/8 發現,不是 3.10;transformers 最高只能 4.46),RTX 3070 8GB。專案在 `C:\Users\USER\Desktop\MChih_Exp\Exp\`,使用者用 `git pull` 更新(改動要開 PR 到 main,她合併後才拿得到)。
 - torch 2.4.1+cu121、transformers、accelerate、qwen-vl-utils、bitsandbytes 0.45.5(LlavaGuard 7B 4-bit)。OCR 遮罩要 EasyOCR(README 4.5j,`--no-deps` 安裝避免動到 torch)。
 - typing-extensions 已升到 4.13.2;tensorflow(舊 TextFooler 用)可能壞掉,主實驗不用。transformers 若因 tensorflow 出錯:`set "USE_TF=0"`。
 - LlavaGuard 不用申請,直接下載。
+- Qwen2.5-VL 要另一個環境 `pda25`(Python 3.10 + transformers 4.51,README 4.8)。有同學的 4070(12GB)可以借,兩台同時跑。
 
 ---
 
