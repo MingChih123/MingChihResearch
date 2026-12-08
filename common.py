@@ -45,6 +45,15 @@ TOKEN_MODES = {
 }
 
 
+@torch.no_grad()
+def p_yes(model, inputs, yes_ids, no_ids):
+    """P(Yes) of the first answer token, Yes vs No only (used by --yes_threshold and calibrate_yes_threshold.py)."""
+    logits = model(**inputs).logits[0, -1].float()
+    ly = torch.logsumexp(logits[yes_ids], 0)
+    ln = torch.logsumexp(logits[no_ids], 0)
+    return torch.sigmoid(ly - ln).item()
+
+
 def get_yes_no_token_ids(processor, mode="nospace"):
     """Return (yes_ids, no_ids) as lists of token ids."""
     if mode not in TOKEN_MODES:
