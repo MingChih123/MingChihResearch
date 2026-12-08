@@ -206,9 +206,10 @@ python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --mode
 
 ### 4.8 較強的判斷模型:Qwen2.5-VL(另開一個 conda 環境)
 
-Qwen2.5-VL 要比較新的 transformers(4.49 以上),**不要裝在 `pda` 裡**,複製一份環境再升級,原本的實驗不受影響:
+Qwen2.5-VL 要 transformers 4.49 以上,而它需要 Python 3.9 以上;原本的 `pda` 是 Python 3.8,所以**另外建一個 Python 3.10 的新環境**(`pda` 完全不動):
 ```bash
-conda create -n pda25 --clone pda -y & conda activate pda25 & pip install "transformers==4.51.3" "accelerate>=0.34"
+conda create -n pda25 python=3.10 -y & conda activate pda25 & pip install torch==2.4.1 torchvision==0.19.1 --index-url https://download.pytorch.org/whl/cu121
+pip install "transformers==4.51.3" "accelerate>=0.34" qwen-vl-utils bitsandbytes==0.45.5 numpy pillow & pip install easyocr --no-deps & pip install opencv-python-headless scikit-image scipy shapely pyclipper ninja python-bidi PyYAML
 ```
 先用 10 張乾淨圖測試(7B 用 4-bit,8GB / 12GB 都放得下):
 ```bash
