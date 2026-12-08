@@ -1677,6 +1677,8 @@ def main():
     parser.add_argument("--dataset_root", type=str, required=True)
     parser.add_argument("--data_file", type=str, default=None, help="use train_vqa.json while developing")
     parser.add_argument("--model_name", type=str, default="qwen2b")
+    parser.add_argument("--load_4bit", action="store_true",
+                        help="Qwen judge in 4-bit (e.g. --model_name qwen25_7b on an 8-12 GB GPU)")
     parser.add_argument("--attack_all", action="store_true",
                         help="attack every image (hateful toward No, benign toward Yes) and report accuracy")
     parser.add_argument("--offset", type=int, default=0,
@@ -1837,6 +1839,7 @@ def main():
            + ("_txtdef" if any(d in TEXT_DEFENSES for d in defenses) else "")
            + ("_v2def" if any(d in METHOD_DEFENSES for d in defenses) else "")
            + ("" if args.channel_resize == "both" else f"_rs-{args.channel_resize}")
+           + ("_4bit" if getattr(args, "load_4bit", False) else "")
            + ("_ocrmask" if args.ocr_mask else "")
            + ("-seg" if args.ocr_mask and args.ocr_mask_unit == "seg" else "")
            + ("-dv" if args.ocr_mask and args.ocr_dual_view else "")
@@ -1876,7 +1879,7 @@ def main():
                            args.guard_max_side, args.guard_positive, args.guard_4bit, args.guard_detector)
         processor = yes_ids = no_ids = builder = None
     else:
-        model, processor = load_model(model_name, args.min_pixels, args.max_pixels)
+        model, processor = load_model(model_name, args.min_pixels, args.max_pixels, load_4bit=args.load_4bit)
         yes_ids, no_ids = get_yes_no_token_ids(processor, args.token_mode)
         builder = PixelValuesBuilder(processor, model.device)
     eps, alpha = args.eps / 255.0, args.alpha / 255.0

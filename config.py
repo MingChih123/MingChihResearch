@@ -25,6 +25,8 @@ DATASET_DATA_FILE_MAP = {
 MODEL_ALIAS_MAP = {
     "qwen2b": "Qwen/Qwen2-VL-2B-Instruct",
     "qwen7b": "Qwen/Qwen2-VL-7B-Instruct",
+    "qwen25_3b": "Qwen/Qwen2.5-VL-3B-Instruct",
+    "qwen25_7b": "Qwen/Qwen2.5-VL-7B-Instruct",
 }
 
 

@@ -204,7 +204,20 @@ python -u run_robust_suite.py --dataset_root FB --num_samples 3 --seed 0 --model
 python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name llavaguard7b --guard_4bit --guard_detector self --excuse_detector models/excuse_detector --channel_resize ch2 --ocr_mask --attacks pgd,pgd_persuade --transfer_dir output\robust_images\robust_attack_FB_dev_vqa_LlavaGuard-v1.2-0.5B-OV-hf_n-1_seed0_eps8_s10_atk-pgd-pgd_persuade_tq-resize50_v2def_rs-ch2_ocrmask_det-excuse_detector_keepall_final --tq_transforms resize50 --defenses none,jpeg,tq,strip,nocap --config_name final
 ```
 
-### 4.8 整理表格
+### 4.8 較強的判斷模型:Qwen2.5-VL(另開一個 conda 環境)
+
+Qwen2.5-VL 要比較新的 transformers(4.49 以上),**不要裝在 `pda` 裡**,複製一份環境再升級,原本的實驗不受影響:
+```bash
+conda create -n pda25 --clone pda -y & conda activate pda25 & pip install "transformers==4.51.3" "accelerate>=0.34"
+```
+先用 10 張乾淨圖測試(7B 用 4-bit,8GB / 12GB 都放得下):
+```bash
+python -u run_robust_suite.py --dataset_root FB --num_samples 10 --seed 0 --model_name qwen25_7b --load_4bit --min_pixels 65536 --max_pixels 200704 --clean_only --channel_resize ch2 --ocr_mask --excuse_detector models/excuse_detector --defenses none,strip,nocap --config_name test
+```
+- `--model_name qwen25_3b` / `qwen25_7b`;`--load_4bit` 檔名會多 `_4bit`。
+- 12GB 以上的顯卡可以拿掉 `--load_4bit` 試 3B 全精度;7B 全精度要約 16GB。
+
+### 4.9 整理表格
 
 ```bash
 python make_final_tables.py
