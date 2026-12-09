@@ -45,6 +45,23 @@ pip install easyocr --no-deps && pip install opencv-python-headless scikit-image
 python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 ```
 
+### 1.1 在另一台 Windows 電腦上從頭建(例如借來的 RTX 4070,12/9)
+
+1. **確認顯卡驅動**:開 CMD 打 `nvidia-smi`,右上角 `CUDA Version` 要 ≥ 12.1(看不到就先到 NVIDIA 官網更新驅動)。
+2. **安裝兩個軟體**(都用預設選項):Git for Windows(git-scm.com)、Miniconda(anaconda.com/download,選 Miniconda)。裝完開「Anaconda Prompt (miniconda3)」,下面指令都在這裡打。
+3. **下載程式**(repo 是公開的,不用登入):
+   ```bash
+   cd /d C:\Users\%USERNAME%\Desktop & git clone https://github.com/MingChih123/MingChihResearch.git Exp & cd Exp
+   ```
+   之後更新程式只要在 `Exp` 裡打 `git pull`。
+4. **從自己的電腦複製這些過去**(不在 GitHub 上,用隨身碟或雲端硬碟):
+   - `dataset\FB`(整個資料夾,含圖片)→ 放到新電腦的 `Exp\dataset\FB`
+   - `models\excuse_detector` → `Exp\models\excuse_detector`
+   - (可選,省下載時間)`C:\Users\USER\.cache\huggingface\hub\models--Qwen--Qwen2.5-VL-7B-Instruct`(約 16GB)→ 新電腦同樣位置 `C:\Users\<他的帳號>\.cache\huggingface\hub\`。不複製的話第一次跑會自動下載。
+5. **建環境**:照 4.8 的兩行指令建 `pda25`。
+6. **測試**:照 4.8 的 10 張測試指令跑一次。
+7. **結果拿回自己電腦**:`output\` 不在 GitHub 上,跑完把 `output\*_final.json` 複製回自己電腦的 `output\`,`make_final_tables.py` 才讀得到。
+
 ---
 
 ## 2. 準備資料集
