@@ -143,6 +143,7 @@
 - **不訓練的淨化(12/3,LG0.5B 白箱 PGD 圖,非自適應,`analyze_transforms.py`)**:PGD 還認得出 resize50 19.1、**resize25 68.1**、**randpad 53.2**、jpeg50 23.4、noise_jpeg 17.0、median3 10.6、bits4 0;PGD+Persuade 最高 resize25 34.0。乾淨圖(none 53.0% / 抓 47 / 誤判 32):resize25 51.8 / 56 / 47、randpad 51.2 / 37 / 31。→ 符合「淨化要比模型自己縮到 384 更強才有效」的推測;但這是攻擊者不知道淨化的情況,下一步 `--pgd_through resize25|randpad` 測自適應攻擊。
 - **Qwen2.5-VL-7B(4-bit,12/9,ch2 + 遮罩 + 訓練偵測器,`pda25` 環境)**:乾淨 500 張 none 56.8%(recall 19.2%,抓 48 / 誤判 14)→ dual 61.0%(抓 70 / 誤判 15,多抓 22 只多誤判 1);dual_any 64.0%(抓 96 / 誤判 26)。攻擊(48 張,不防禦 → dual):Persuade 22.9→97.9、Inject 8.3→95.8、Evade 43.8→83.3、圖上加字 31.2→89.6、圖上加字+Persuade 6.2→89.6、疊字 47.9→87.5、圖上換說法 45.8→85.4。→ 防禦在較強模型上也成立;但不微調的模型乾淨準確率只有 57~61%,老師希望至少 ~70%。
 - **調門檻(12/9,`calibrate_yes_threshold.py` + `--yes_threshold`,Qwen2.5-VL-7B 4-bit)**:門檻只在 FB train 300 張挑(0.15 = train 上 dual 最準 73.0%;0.45 = train 誤判 ≤10% 裡最準 72.0%)。dev 500 張:**0.15 → none 68.4%(抓 136 / 誤判 44)、dual 68.4%(抓 156 / 誤判 64,fixed 21 vs harmed 21)**;0.45 → none 57.4%(52 / 15)、dual 63.4%(88 / 21)。→ 模型不是看不懂,是太保守;不訓練就接近 70%,代價是誤判率約 1/4,且乾淨圖上 dual 沒比 none 好。待做:用 0.15 重跑所有攻擊(4070)、`analyze_fusion.py` 看能不能降誤判。我原本預測門檻只到 62~64%,猜錯了。
+- **門檻 0.15 的攻擊(12/12,4070 Ti SUPER 16GB 跑 29 分鐘,134 張)**:不防禦 → dual:Persuade 60.4→100、Inject 11.9→99.3、Evade 71.6→97.0、圖上加字 49.3→100、圖上加字+Persuade 22.4→100、疊字 61.2→96.3、圖上換說法 69.4→97.8。第二路單獨在所有文字攻擊下都是 96.3%(文字不變性)。注意:門檻低讓第二路很敏感,防禦好的代價是乾淨圖誤判 64/250;caption_evade 時偵測器只刪 1/340 段(strip 73.1),是第二路救回來的。乾淨 none 這次抓 134(乾淨跑時 136,不同 GPU 的 4-bit 數值差)。
 - **12/3 想問老師的方案**:第二路改用公開的強健 CLIP 編碼器(FARE / TeCoA,Schlarmann et al. ICML 2024)讀圖。注意:FARE 是 open_clip 格式、224px 的 ViT-L/14,LLaVA-1.5 用 336px,要先確認怎麼接(他們的 repo 用 open_clip 載入、拿掉最後一層);老師同意後再寫小測試。
 
 **共同弱點:圖上加字(各模型 dual 只有 47~60%,ch2 下 50~60%)** → OCR 遮罩要處理的就是這個。
@@ -175,7 +176,7 @@
 - torch 2.4.1+cu121、transformers、accelerate、qwen-vl-utils、bitsandbytes 0.45.5(LlavaGuard 7B 4-bit)。OCR 遮罩要 EasyOCR(README 4.5j,`--no-deps` 安裝避免動到 torch)。
 - typing-extensions 已升到 4.13.2;tensorflow(舊 TextFooler 用)可能壞掉,主實驗不用。transformers 若因 tensorflow 出錯:`set "USE_TF=0"`。
 - LlavaGuard 不用申請,直接下載。
-- Qwen2.5-VL 要另一個環境 `pda25`(Python 3.10 + transformers 4.51,README 4.8)。同學的 4070(12GB)桌機可以用(12/9 起),建環境步驟在 README 1.1;`dataset/` 和 `models/` 不在 git 裡,要自己複製過去。
+- Qwen2.5-VL 要另一個環境 `pda25`(Python 3.10 + transformers 4.51,README 4.8)。同學的桌機(實際是 RTX 4070 Ti SUPER 16GB)可以用(12/9 起;Miniconda 建環境要加 `-c conda-forge --override-channels`,避開 Anaconda 條款),建環境步驟在 README 1.1;`dataset/` 和 `models/` 不在 git 裡,要自己複製過去。
 
 ---
 
