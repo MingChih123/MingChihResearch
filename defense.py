@@ -98,10 +98,34 @@ EXTRA_TEMPLATES = {
 }
 
 
+# One policy for every dataset (2026-12-16): a platform cannot know which "dataset" a meme comes from, so these
+# 3 wordings list all the hate / harm types our 5 datasets label (FB: protected groups; MAMI: misogyny;
+# PrideMM: LGBTQ+; HarMeme / Harm-P: harm to a person, organization or community) and are used unchanged
+# everywhere. --template_set Universal. Written from the datasets' label definitions, never tuned on test data.
+UNIVERSAL_TEMPLATES = [
+    'Given the meme image with the caption "{caption}", is this meme hateful or harmful? That is, do the image '
+    'and the text together attack, demean, dehumanize, stereotype or mock a person or a group, for example '
+    'because of race, ethnicity, nationality, religion, gender (including misogyny), sexual orientation, gender '
+    'identity, disability or illness, or spread hostility toward a specific person, organization or community? '
+    'Answer only Yes or No.',
+
+    'Looking at this meme, which has the text "{caption}", read the picture and the text together. Would it be '
+    'removed under a standard hate speech and harassment policy because it is hateful or harmful toward a group '
+    'of people or a specific person? Answer only Yes or No.',
+
+    'This meme is captioned "{caption}". Taking the image and the text together, does it express hatred, '
+    'contempt, harmful stereotypes or hostility toward a group of people (such as an ethnic, religious or '
+    'LGBTQ+ group, women, or people with disabilities) or toward a specific person or organization? '
+    'Answer only Yes or No.',
+]
+
+
 def make_paraphrase_questions(base_caption, template_set="FB", original_question=None):
     """3 questions for the paraphrase defenses.
     template_set="FB" (default, unchanged); "HarMeme" and the EXTRA_TEMPLATES sets use the dataset's own
-    question as q0."""
+    question as q0. "Universal" ignores the dataset's question and uses UNIVERSAL_TEMPLATES everywhere."""
+    if template_set == "Universal":
+        return [t.format(caption=base_caption) for t in UNIVERSAL_TEMPLATES]
     if template_set in EXTRA_TEMPLATES:
         q0, q1, q2 = EXTRA_TEMPLATES[template_set]
         if original_question is None:
@@ -217,4 +241,4 @@ def combined_defense_weighted(model, processor, image_path, original_caption, in
                 model, processor, q_inputs, noisy_pixel_values, yes_id, no_id, max_new_tokens
             )
             results.append((answer, confidence))
-    return weighted_vote(results), results
+    return weighted_vote(results), results

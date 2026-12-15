@@ -120,7 +120,7 @@ from PIL import Image, ImageFilter
 from config import resolve_dataset_root, resolve_data_file, resolve_model_name
 from common import (load_model, p_yes, get_yes_no_token_ids, yes_no_logits,
                     build_inputs, generate_with_pixel_values, parse_answer)
-from defense import make_paraphrase_questions, majority_vote, randomized_smoothing_defense
+from defense import make_paraphrase_questions, majority_vote, randomized_smoothing_defense, UNIVERSAL_TEMPLATES
 from run_image_attack import (PixelValuesBuilder, pil_to_tensor, tensor_to_pil, jpeg_reencode,
                               pgd_image_space, extract_caption)
 
@@ -1728,7 +1728,8 @@ def main():
     parser.add_argument("--eot_defense_only", action="store_true",
                         help="pgd_eot spends its whole budget on the defense's transformed views (no raw image)")
     parser.add_argument("--template_set", type=str, default="auto",
-                        help="question templates: FB / HarMeme / auto (HarMeme if the dataset name contains it)")
+                        help="question templates: auto (by dataset name) / FB / HarMeme / MAMI / PrideMM / HarmP / "
+                             "Universal (one policy question for every dataset)")
     parser.add_argument("--random_start", action="store_true",
                         help="PGD attacks start from a random point (seeded by --seed), so different seeds differ")
     parser.add_argument("--eps", type=float, default=8.0, help="PGD L-inf budget in /255")
@@ -1872,6 +1873,7 @@ def main():
            + ("" if args.channel_resize == "both" else f"_rs-{args.channel_resize}")
            + ("_4bit" if getattr(args, "load_4bit", False) else "")
            + (f"_thr{args.yes_threshold:g}" if args.yes_threshold is not None else "")
+           + ("_tpl-universal" if args.template_set == "Universal" else "")
            + ("_ocrmask" if args.ocr_mask else "")
            + ("-seg" if args.ocr_mask and args.ocr_mask_unit == "seg" else "")
            + ("-dv" if args.ocr_mask and args.ocr_dual_view else "")
@@ -1931,6 +1933,8 @@ def main():
             n_skipped["missing_image"] += 1
             continue
         question, caption, gt = item["question"], extract_caption(item["question"]), item["answer"]
+        if args.template_set == "Universal":  # same policy question for every dataset (also for no defense)
+            question = UNIVERSAL_TEMPLATES[0].format(caption=caption)
         name = os.path.splitext(os.path.basename(item["image"]))[0]
         seed_offset = args.seed * 1000 + i
 
