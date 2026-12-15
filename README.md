@@ -242,6 +242,11 @@ python -u calibrate_yes_threshold.py --model_name qwen25_7b --load_4bit --min_pi
 - 會印出門檻 0.05~0.95 下 none / ch1 / ch2 / dual 的準確率、抓到、誤判,建議「dual 在 train 上最準」的門檻;結果存 `output/yes_threshold_*.json`。每張圖 6 次呼叫,7B 4-bit 約 1 小時內。
 - 0.50 約等於原本直接讀生成的 Yes / No。
 - 之後跑測試集時加 `--yes_threshold <建議值>`(檔名多 `_thr<值>`,不會蓋掉舊結果),同一個門檻用在每一次判斷(不防禦、第一路、第二路、攻擊時)。開脫句檢查器不受影響。
+- **存機率(12/15)**:加了 `--yes_threshold` 的跑法,會把每次判斷的 P(Yes) 存進輸出 json(`pyes`)。之後用 `analyze_pyes.py` 離線比較不同門檻:第一路門檻 t1、第二路門檻 t2 分開設,看第二路要求更有把握時,誤判少多少、攻擊下掉多少。工作點(t1, t2)要用 `--train output/yes_threshold_*.json` 在 train 上挑,不在 dev 上挑:
+  ```bash
+  python analyze_pyes.py --clean <乾淨圖 json> --attack <攻擊 json> --train output\yes_threshold_qwen25_7b_4bit_n300.json
+  ```
+  完整的 t1 × t2 表存在 `output/_pyes_tradeoff.csv`。12/15 以前跑的檔案沒有機率,要重跑一次。
 
 ### 4.9 整理表格
 

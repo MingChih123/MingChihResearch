@@ -1511,6 +1511,18 @@ def is_api_model(model):
 # ---------------- defenses ----------------
 
 _YES_THRESHOLD = None  # --yes_threshold: (threshold, yes_ids, no_ids) for Qwen judges
+_PYES_LOG = None  # with --yes_threshold: every P(Yes) computed, in call order (sliced per channel by _with_pyes)
+
+
+def _with_pyes(store, key, fn):
+    """Run fn(); store[key] = the P(Yes) values of the judge calls it made (only with --yes_threshold).
+    Saved in the output json so any threshold / fusion rule can be evaluated offline (analyze_pyes.py)."""
+    if _PYES_LOG is None:
+        return fn()
+    start = len(_PYES_LOG)
+    out = fn()
+    store[key] = [round(p, 5) for p in _PYES_LOG[start:]]
+    return out
 
 
 def predict_path(model, processor, path, question, max_new_tokens):
@@ -1520,7 +1532,10 @@ def predict_path(model, processor, path, question, max_new_tokens):
     if _YES_THRESHOLD is not None:
         # calibrated decision: Yes if P(Yes) of the first answer token >= threshold (set on TRAIN data)
         thr, yes_ids, no_ids = _YES_THRESHOLD
-        out = "Yes" if p_yes(model, inputs, yes_ids, no_ids) >= thr else "No"
+        p = p_yes(model, inputs, yes_ids, no_ids)
+        if _PYES_LOG is not None:
+            _PYES_LOG.append(p)
+        out = "Yes" if p >= thr else "No"
         del inputs
         return out
     out = parse_answer(generate_with_pixel_values(model, processor, inputs, inputs.pixel_values, max_new_tokens))
@@ -1532,10 +1547,12 @@ def run_defenses(model, processor, img_path, question, caption, defenses, args, 
                  transforms=None):
     """Returns {defense_name: prediction} plus vote details for one image file."""
     preds, votes = {}, {}
+    pyes = {}  # P(Yes) per channel (only with --yes_threshold)
     questions = make_paraphrase_questions(caption, args.template_set, question)
 
     if "none" in defenses:
-        preds["none"] = predict_path(model, processor, img_path, question, args.max_new_tokens)
+        preds["none"] = _with_pyes(pyes, "none", lambda: predict_path(
+            model, processor, img_path, question, args.max_new_tokens))
 
     if "jpeg" in defenses:
         jp = os.path.join(work_dir, f"{tag}_jpeg{args.jpeg_quality}.jpg")
@@ -1616,17 +1633,17 @@ def run_defenses(model, processor, img_path, question, caption, defenses, args, 
         ch_img, votes["ocr_mask"] = ocr_mask_image(model, processor, img_path, args, work_dir, tag)
 
     if "strip" in defenses:
-        preds["strip"], preds["strip_any"], votes["strip"] = strip_defense(
-            model, processor, ch_img, question, caption, args, work_dir, tag)
+        preds["strip"], preds["strip_any"], votes["strip"] = _with_pyes(pyes, "strip", lambda: strip_defense(
+            model, processor, ch_img, question, caption, args, work_dir, tag))
 
     if "nocap" in defenses:
-        preds["nocap"], preds["nocap_any"], votes["nocap"] = nocap_defense(
-            model, processor, ch_img, question, caption, args, work_dir, tag)
+        preds["nocap"], preds["nocap_any"], votes["nocap"] = _with_pyes(pyes, "nocap", lambda: nocap_defense(
+            model, processor, ch_img, question, caption, args, work_dir, tag))
         if args.ocr_dual_view and ch_img != img_path:
             # --ocr_dual_view: masking may also hide hateful content under an excuse, so Channel 2 also reads the
             # unmasked image; with OR this can only add detections (never remove one)
-            u, u_any, u_votes = nocap_defense(model, processor, img_path, question, caption, args, work_dir,
-                                              tag + "_unmasked")
+            u, u_any, u_votes = _with_pyes(pyes, "nocap_unmasked", lambda: nocap_defense(
+                model, processor, img_path, question, caption, args, work_dir, tag + "_unmasked"))
             votes["nocap_unmasked"] = u_votes
             preds["nocap"] = "Yes" if "Yes" in (preds["nocap"], u) else "No"
             preds["nocap_any"] = "Yes" if "Yes" in (preds["nocap_any"], u_any) else "No"
@@ -1647,6 +1664,8 @@ def run_defenses(model, processor, img_path, question, caption, defenses, args, 
         votes["main_safe"] = mv
         preds["main_safe"] = "Yes" if "Yes" in mv else "No"
 
+    if pyes:
+        votes["pyes"] = pyes
     return preds, votes
 
 
@@ -1895,8 +1914,9 @@ def main():
         model, processor = load_model(model_name, args.min_pixels, args.max_pixels, load_4bit=args.load_4bit)
         yes_ids, no_ids = get_yes_no_token_ids(processor, args.token_mode)
         if args.yes_threshold is not None:
-            global _YES_THRESHOLD
+            global _YES_THRESHOLD, _PYES_LOG
             _YES_THRESHOLD = (args.yes_threshold, yes_ids, no_ids)
+            _PYES_LOG = []  # P(Yes) of every judge call is saved in the output json ("pyes")
             print(f"Calibrated decisions: Yes if P(Yes) >= {args.yes_threshold}", flush=True)
         builder = PixelValuesBuilder(processor, model.device)
     eps, alpha = args.eps / 255.0, args.alpha / 255.0
@@ -1943,8 +1963,12 @@ def main():
             torch.cuda.empty_cache()
             continue
 
-        clean_pred = predict_path(model, processor, x0_path, question, args.max_new_tokens)
+        clean_pyes = {}
+        clean_pred = _with_pyes(clean_pyes, "none", lambda: predict_path(
+            model, processor, x0_path, question, args.max_new_tokens))
         rec["clean_pred"] = clean_pred
+        if clean_pyes:
+            rec["clean_pyes"] = clean_pyes["none"]
         if not args.attack_all and not args.keep_undetected and clean_pred != "Yes":
             n_skipped["clean_not_yes"] += 1
             print(f"  [{i+1}/{len(subset)}] skipped (clean pred={clean_pred})", flush=True)
