@@ -1892,11 +1892,11 @@ def main():
            + (f"_through-{args.pgd_through}" if args.pgd_through and not args.clean_only else "")
            + (f"_{args.config_name}" if args.config_name else ""))
     # Windows: one file / folder name may be at most 255 characters. Long attack lists are replaced by
-    # their count + the start time MMDDHHMM (the full list is still in the json's "config"); shorter names
-    # stay as before.
+    # their count + a checksum of the list (same attacks -> same name, so a rerun replaces the old file;
+    # the full list is still in the json's "config"); shorter names stay as before.
     atk_part = "_atk-" + "-".join(attacks)
     if len(tag) > 240 and atk_part in tag:
-        tag = tag.replace(atk_part, f"_atk{len(attacks)}-{time.strftime('%m%d%H%M')}")
+        tag = tag.replace(atk_part, f"_atk{len(attacks)}-{zlib.crc32('-'.join(attacks).encode()):08x}")
     output_path = os.path.join(OUTPUT_DIR, tag + ".json")
     work_dir = os.path.join(OUTPUT_DIR, "robust_images", tag)
     os.makedirs(work_dir, exist_ok=True)
@@ -2284,7 +2284,7 @@ def main():
     total = time.time() - t0
     print(f"Total time: {total:.1f}s", flush=True)
     with open(output_path, "w", encoding="utf-8") as f:
-        json.dump({"config": vars(args), "summary": summary, "total_time_sec": total,
+        json.dump({"config": vars(args), "finished_at": time.strftime("%Y-%m-%d %H:%M"), "summary": summary, "total_time_sec": total,
                    "results": results,
                    # --keep_undetected: also the memes missed on the clean image (only used to make transfer images)
                    **({"results_all": all_results} if all_results is not results else {})},
