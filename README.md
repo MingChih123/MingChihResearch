@@ -247,6 +247,7 @@ python -u calibrate_yes_threshold.py --model_name qwen25_7b --load_4bit --min_pi
   python analyze_pyes.py --clean <乾淨圖 json> --attack <攻擊 json> --train output\yes_threshold_qwen25_7b_4bit_n300.json
   ```
   完整的 t1 × t2 表存在 `output/_pyes_tradeoff.csv`。12/15 以前跑的檔案沒有機率,要重跑一次。
+- **`--yes_threshold_file <校準輸出的 json>`**:直接讀檔案裡的 `best_dual_thr` 當門檻,不用手打數字。`calibrate_yes_threshold.py --seed 1234` 之類的輸出檔名會多 `_seed1234`(seed 0 不加,和舊檔名一樣)。完整實驗清單(3 個 seed × 5 個資料集):`docs/EXPERIMENT_CHECKLIST.md`。
 - **通用問法(12/16,`--template_set Universal`)**:五個資料集都用同一套問法(列出所有仇恨 / 有害類型,`defense.py` 的 `UNIVERSAL_TEMPLATES`),不防禦也用它。問法變了,門檻要重新在 train 上挑:`calibrate_yes_threshold.py` 也加 `--template_set Universal`(輸出檔名多 `_tpl-universal`),再用挑到的門檻跑 dev(`run_robust_suite.py` 檔名同樣多 `_tpl-universal`,不會蓋掉舊結果)。
 
 ### 4.9 整理表格
