@@ -1,7 +1,8 @@
-"""Collect the Summary tables of finished runs into one file you can open and read.
+"""Collect the Summary tables of finished runs into one Excel file.
 
 Reads output/robust_*.json (the files run_robust_suite.py saves), keeps those whose name contains
-every --filter word, and writes output/_RESULTS.md (open it with Notepad / VS Code) plus prints it.
+every --filter word, and writes output/_RESULTS.xlsx (sheet "clean" and sheet "attack", one row per
+dataset x seed x defense / attack). Without openpyxl it writes two .csv files instead (Excel opens them).
 
   python show_results.py                      (default filter: the final setting, detector v2)
   python show_results.py --filter FB seed0    (only FB, seed 0)
@@ -55,7 +56,7 @@ def main():
     ap.add_argument("--filter", nargs="*", default=["det-excuse_detector_v2"],
                     help="keep files whose name contains all these words")
     ap.add_argument("--dir", default="output")
-    ap.add_argument("--out", default="output/_RESULTS.md")
+    ap.add_argument("--out", default="output/_RESULTS.xlsx")
     args = ap.parse_args()
 
     files = [f for f in glob.glob(os.path.join(args.dir, "robust_*.json"))
@@ -86,12 +87,85 @@ def main():
                     f"{a} {v.get('masked_lines')}/{v.get('lines')} ({v.get('memes_masked')})" for a, v in ocr.items()))
         lines.append("")
 
-    text = "\n".join(lines)
-    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    with open(args.out, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    print(text)
-    print(f"\nSaved {args.out}")
+    print("\n".join(lines))
+    write_excel(files, args.out)
+
+
+def collect_rows(files):
+    clean, attack = [], []
+    for f in files:
+        mode, ds, seed = info(f)
+        with open(f, encoding="utf-8") as fh:
+            d = json.load(fh)
+        s = d.get("summary", {})
+        n = len(d.get("results", []))
+        meta = [os.path.basename(f), d.get("finished_at", "")]
+        if mode == "clean":
+            for k, m in s.get("metrics", {}).items():
+                clean.append([ds, seed, k, n, m.get("accuracy"), m.get("recall"), m.get("f1"), m.get("TP"),
+                              m.get("FP"), m.get("fixed"), m.get("harmed")] + meta)
+        else:
+            ocr = s.get("ocr_mask", {})
+            for atk, row in s.get("table", {}).items():
+                o = ocr.get(atk, {})
+                attack.append([ds, seed, atk, n, row.get("attack_success_rate"), row.get("none"), row.get("strip"),
+                               row.get("strip_any"), row.get("nocap"), row.get("nocap_any"), row.get("dual"),
+                               row.get("dual_any"), o.get("masked_lines"), o.get("lines"), o.get("memes_masked")]
+                              + meta)
+    return clean, attack
+
+
+CLEAN_HEAD = ["dataset", "seed", "defense", "n", "acc", "recall", "f1", "caught (TP)", "false alarms (FP)",
+              "fixed", "harmed", "file", "finished"]
+ATTACK_HEAD = ["dataset", "seed", "attack", "n (caught when clean)", "attack success", "none", "strip", "strip_any",
+               "nocap", "nocap_any", "dual", "dual_any", "OCR lines masked", "OCR lines", "memes masked",
+               "file", "finished"]
+PCT_COLS = {"acc", "recall", "attack success", "none", "strip", "strip_any", "nocap", "nocap_any", "dual", "dual_any"}
+
+
+def write_excel(files, out):
+    clean, attack = collect_rows(files)
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+    except ImportError:
+        import csv
+        base = os.path.splitext(out)[0]
+        for name, head, rows in [("clean", CLEAN_HEAD, clean), ("attack", ATTACK_HEAD, attack)]:
+            with open(f"{base}_{name}.csv", "w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(head)
+                w.writerows(rows)
+        print(f"\nopenpyxl not installed -> saved {base}_clean.csv and {base}_attack.csv "
+              f"(or: pip install openpyxl)")
+        return
+    wb = Workbook()
+    for i, (name, head, rows) in enumerate([("clean", CLEAN_HEAD, clean), ("attack", ATTACK_HEAD, attack)]):
+        ws = wb.active if i == 0 else wb.create_sheet()
+        ws.title = name
+        ws.append(head)
+        for c in ws[1]:
+            c.font = Font(bold=True)
+        for r in rows:
+            ws.append(r)
+        for col, h in enumerate(head, start=1):
+            letter = ws.cell(row=1, column=col).column_letter
+            ws.column_dimensions[letter].width = 60 if h == "file" else max(9, len(h) + 2)
+            if h in PCT_COLS:
+                for row in ws.iter_rows(min_row=2, min_col=col, max_col=col):
+                    row[0].number_format = "0.0%"
+            if h == "f1":
+                for row in ws.iter_rows(min_row=2, min_col=col, max_col=col):
+                    row[0].number_format = "0.000"
+        ws.freeze_panes = "D2"
+        ws.auto_filter.ref = ws.dimensions
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    try:
+        wb.save(out)
+    except PermissionError:
+        print(f"\nCannot write {out}: close it in Excel first, then run again.")
+        return
+    print(f"\nSaved {out} (sheets: clean, attack)")
 
 
 if __name__ == "__main__":
