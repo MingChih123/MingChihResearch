@@ -1708,6 +1708,9 @@ def main():
     parser.add_argument("--yes_threshold", type=float, default=None,
                         help="Qwen judges: answer Yes if P(Yes) >= this, instead of the generated word. Pick the "
                              "value with calibrate_yes_threshold.py on TRAIN data, never on the test set")
+    parser.add_argument("--yes_threshold_file", type=str, default=None,
+                        help="read --yes_threshold from a calibrate_yes_threshold.py output (its best_dual_thr), "
+                             "so the value never has to be typed by hand")
     parser.add_argument("--load_4bit", action="store_true",
                         help="Qwen judge in 4-bit (e.g. --model_name qwen25_7b on an 8-12 GB GPU)")
     parser.add_argument("--attack_all", action="store_true",
@@ -1852,6 +1855,10 @@ def main():
 
     set_seed(args.seed)
     dataset_root = resolve_dataset_root(args.dataset_root)
+    if args.yes_threshold_file:
+        with open(args.yes_threshold_file, encoding="utf-8") as f:
+            args.yes_threshold = float(json.load(f)["best_dual_thr"])
+        print(f"--yes_threshold {args.yes_threshold:g} (best_dual_thr from {args.yes_threshold_file})", flush=True)
     data_file = resolve_data_file(args.dataset_root, args.data_file)
     model_name = (args.gemini_model if use_gemini else
                   LLAVAGUARD_MODELS[args.model_name.lower()] if use_guard else resolve_model_name(args.model_name))
