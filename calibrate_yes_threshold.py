@@ -27,7 +27,7 @@ from PIL import Image
 
 from common import build_inputs, get_yes_no_token_ids, load_model, p_yes
 from config import resolve_dataset_root, resolve_model_name
-from defense import make_paraphrase_questions
+from defense import make_paraphrase_questions, UNIVERSAL_TEMPLATES
 
 
 def caption_of(question):
@@ -85,6 +85,8 @@ def main():
     for i, d in enumerate(items):
         path = os.path.join(root, d["image"])
         q, cap = d["question"], caption_of(d["question"])
+        if args.template_set == "Universal":
+            q = UNIVERSAL_TEMPLATES[0].format(caption=cap)
         q1 = make_paraphrase_questions(cap, args.template_set, q)
         q2 = make_paraphrase_questions("", args.template_set, q.replace(cap, "", 1) if cap else q)
         small = resize50(path, os.path.join(tmp, "r50.png"))
@@ -121,7 +123,8 @@ def main():
     print(f"Next: run_robust_suite.py ... --yes_threshold {best_dual['thr']}")
 
     os.makedirs("output", exist_ok=True)
-    out = f"output/yes_threshold_{args.model_name}{'_4bit' if args.load_4bit else ''}_n{len(items)}.json"
+    out = (f"output/yes_threshold_{args.model_name}{'_4bit' if args.load_4bit else ''}_n{len(items)}"
+           + ("_tpl-universal" if args.template_set == "Universal" else "") + ".json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({"best_dual_thr": best_dual["thr"], "best_none_thr": best_none["thr"], "sweep": rows,
                    "scores": [{"id": d.get("id", d["image"]), "label": y, "ch1": a, "ch2": b}
