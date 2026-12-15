@@ -8,9 +8,10 @@
 判斷模型是固定的、答案是貪婪解碼,所以只換 `run_robust_suite.py --seed`,dev 的結果會**完全一樣**(seed 只改順序)。真正會變的是:①開脫句偵測器的訓練(初始化、抽樣)②挑門檻用的 300 張 train 迷因。所以每個 seed 都自己訓練一個偵測器、自己挑一次門檻,再跑 dev。攻擊用的開脫句池(`data/excuse_pool_attack.txt`)固定一份,三個 seed 共用,這樣攻擊才一樣。
 
 ## 0. 準備(4070)
-- [ ] 拉最新程式、開環境、確認 GPU
+- [ ] GitHub 上合併 PR #70(有 `--yes_threshold_file` 和 seed 檔名,沒合併的話下面指令會出錯)
+- [ ] 在 4070 的專案資料夾:拉最新程式、開環境、確認 GPU
 ```
-cd C:\Users\USER\Desktop\MChih_Exp\Exp & git pull & conda activate pda25 & python -c "import torch;print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+git pull & conda activate pda25 & python -c "import torch;print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 ```
 
 - [ ] `dataset\` 五個資料集都複製到 4070(FB、HarMeme、PrideMM、HarmP、MAMI),`models\` 也複製過去
