@@ -8,7 +8,8 @@ threshold can be evaluated afterwards without re-running. Here each channel gets
   ch2 (nocap, resized image, no text): majority of 3 questions with P(Yes) >= t2
   dual = ch1 OR ch2
 A stricter t2 (trust Channel 2 only when it is very sure) should cut false alarms; the question is how much
-protection under attack it costs. The script prints that trade-off.
+protection under attack it costs. The script prints that trade-off, plus a gated variant: Channel 2 keeps the
+low threshold when an attack signal is seen (excuse removed / line masked) and uses a stricter one otherwise.
 
 Honest use:
   * The full table / curve on dev only DESCRIBES the trade-off (fine to report as a curve).
@@ -34,14 +35,28 @@ def maj(ps, t):
     return sum(p >= t for p in ps) * 2 > len(ps)
 
 
-def dual(rec_pyes, t1, t2):
+def dual(rec_pyes, t1, t2, t2_hi=None):
+    """OR rule. Gated variant (t2_hi given): Channel 2 uses t2 when an attack signal was seen (an excuse removed
+    from the text or a line masked on the image), and the stricter t2_hi otherwise."""
+    if t2_hi is not None and not rec_pyes.get("_sig"):
+        t2 = t2_hi
     return maj(rec_pyes["strip"], t1) or maj(rec_pyes["nocap"], t2)
 
 
-def clean_stats(items, t1, t2):
+def attack_signal(votes):
+    removed = "Yes" in ((votes.get("strip") or {}).get("claim") or [])
+    masked = any((votes.get("ocr_mask") or {}).get("flagged") or [])
+    return removed or masked
+
+
+def with_sig(votes):
+    return dict(votes["pyes"], _sig=attack_signal(votes))
+
+
+def clean_stats(items, t1, t2, t2_hi=None):
     """items: list of (pyes, is_hateful)."""
-    tp = sum(dual(p, t1, t2) and y for p, y in items)
-    fp = sum(dual(p, t1, t2) and not y for p, y in items)
+    tp = sum(dual(p, t1, t2, t2_hi) and y for p, y in items)
+    fp = sum(dual(p, t1, t2, t2_hi) and not y for p, y in items)
     n_h = sum(y for _, y in items)
     return {"acc": (tp + (len(items) - n_h) - fp) / len(items), "caught": tp, "false_alarms": fp,
             "fpr": fp / max(1, len(items) - n_h), "tpr": tp / max(1, n_h)}
@@ -62,7 +77,7 @@ def main():
     ap.add_argument("--out", default="output/_pyes_tradeoff.csv")
     args = ap.parse_args()
 
-    clean = [(r["votes"]["pyes"], r["ground_truth"] == "Yes") for r in load_results(args.clean)
+    clean = [(with_sig(r["votes"]), r["ground_truth"] == "Yes") for r in load_results(args.clean)
              if "pyes" in r.get("votes", {})]
     if not clean:
         raise SystemExit("No P(Yes) in the clean file: re-run run_robust_suite.py with --yes_threshold "
@@ -76,12 +91,12 @@ def main():
                 continue
             for atk, a in r.get("attacks", {}).items():
                 if "pyes" in a.get("votes", {}):
-                    attacks.setdefault(atk, []).append(a["votes"]["pyes"])
+                    attacks.setdefault(atk, []).append(with_sig(a["votes"]))
     for atk, rows in attacks.items():
         print(f"  attack {atk}: n={len(rows)}")
 
-    def attack_cols(t1, t2):
-        return {atk: sum(dual(p, t1, t2) for p in rows) / len(rows) for atk, rows in attacks.items()}
+    def attack_cols(t1, t2, t2_hi=None):
+        return {atk: sum(dual(p, t1, t2, t2_hi) for p in rows) / len(rows) for atk, rows in attacks.items()}
 
     # full grid -> CSV
     rows = []
@@ -115,6 +130,18 @@ def main():
         amean = f"{sum(a.values()) / len(a):8.1%}" if a else "      -"
         print(f"  {t2:4.2f} | {c['acc']:6.1%} {c['caught']:6d} {c['false_alarms']:6d} | {amin}  {amean}")
 
+    print(f"\nGated: Channel 2 uses t2 = {t1} when an attack signal is seen, a stricter t2_hi otherwise.")
+    print(f"  t2_hi |   acc  caught false+ | atk min  atk mean")
+    for hi in GRID:
+        if hi < t1:
+            continue
+        c = clean_stats(clean, t1, t1, hi)
+        a = attack_cols(t1, t1, hi)
+        amin = f"{min(a.values()):7.1%}" if a else "     -"
+        amean = f"{sum(a.values()) / len(a):8.1%}" if a else "      -"
+        print(f"  {hi:5.2f} | {c['acc']:6.1%} {c['caught']:6d} {c['false_alarms']:6d} | {amin}  {amean}")
+    print("  (an adaptive attacker who avoids the detector gives no signal, so these attacks face t2_hi)")
+
     if args.train:
         with open(args.train, encoding="utf-8") as f:
             tr = json.load(f)["scores"]
@@ -137,6 +164,26 @@ def main():
               f"(FPR {d['fpr']:.1%})")
         for atk, v in a.items():
             print(f"  {atk}: {v:.1%} still detected")
+
+        # gated rule picked on train (clean train memes carry no attack signal, so t2_hi is what train sees)
+        best = None
+        for a1 in GRID:
+            for hi in GRID:
+                if hi < a1:
+                    continue
+                c = clean_stats(train, a1, a1, hi)
+                if c["fpr"] <= args.max_fpr and (best is None or c["acc"] > best[2]["acc"]):
+                    best = (a1, hi, c)
+        if best:
+            a1, hi, c = best
+            d = clean_stats(clean, a1, a1, hi)
+            a = attack_cols(a1, a1, hi)
+            print(f"\nGated, picked on TRAIN: t1 = t2 = {a1} with a signal, t2_hi = {hi} without "
+                  f"(train acc {c['acc']:.1%}, train FPR {c['fpr']:.1%})")
+            print(f"  dev clean: acc {d['acc']:.1%}, caught {d['caught']}, false alarms {d['false_alarms']} "
+                  f"(FPR {d['fpr']:.1%})")
+            for atk, v in a.items():
+                print(f"  {atk}: {v:.1%} still detected")
 
 
 if __name__ == "__main__":
