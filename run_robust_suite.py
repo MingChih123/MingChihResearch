@@ -1891,6 +1891,11 @@ def main():
            + ("_keepall" if args.keep_undetected and not args.clean_only else "")
            + (f"_through-{args.pgd_through}" if args.pgd_through and not args.clean_only else "")
            + (f"_{args.config_name}" if args.config_name else ""))
+    # Windows: one file / folder name may be at most 255 characters. Long attack lists are replaced by
+    # their count + a checksum (the full list is still in the json); shorter names stay as before.
+    atk_part = "_atk-" + "-".join(attacks)
+    if len(tag) > 240 and atk_part in tag:
+        tag = tag.replace(atk_part, f"_atk{len(attacks)}-{zlib.crc32('-'.join(attacks).encode()):08x}")
     output_path = os.path.join(OUTPUT_DIR, tag + ".json")
     work_dir = os.path.join(OUTPUT_DIR, "robust_images", tag)
     os.makedirs(work_dir, exist_ok=True)
