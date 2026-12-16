@@ -1661,6 +1661,31 @@ def run_defenses(model, processor, img_path, question, caption, defenses, args, 
             preds["nocap"] = "Yes" if "Yes" in (preds["nocap"], u) else "No"
             preds["nocap_any"] = "Yes" if "Yes" in (preds["nocap_any"], u_any) else "No"
 
+    if args.ch2_loo and "nocap" in defenses:
+        # --ch2_loo (leave-one-line-out): Channel 2 also reads the image once more for every OCR text line that was
+        # NOT masked, with just that line painted over; hateful if the normal view or any of these views says Yes.
+        # One line of text added to the image (whatever it says, flagged by the detector or not) is removed in one
+        # of the views, so that view sees the meme as if the line had never been written.
+        rec = votes.get("ocr_mask") or {"boxes": [ln["box"] for ln in ocr_lines(img_path, not args.ocr_cpu,
+                                                                                  args.ocr_min_conf)]}
+        flags = rec.get("flagged") or [False] * len(rec["boxes"])
+        cand = [b for b, f in zip(rec["boxes"], flags) if not f][:args.loo_max_lines]
+
+        def _loo():
+            out = []
+            for i, box in enumerate(cand):
+                im = Image.open(ch_img).convert("RGB")
+                paint_over(im, box)
+                vp = os.path.join(work_dir, f"{tag}_loo{i}.png")
+                im.save(vp)
+                out.append(nocap_defense(model, processor, vp, question, caption, args, work_dir, f"{tag}_loo{i}")[0])
+            return out
+        loo = _with_pyes(pyes, "nocap_loo", _loo)
+        votes["nocap_loo"] = {"lines": len(rec["boxes"]), "views": len(cand), "answers": loo}
+        preds["nocap_loo"] = "Yes" if preds["nocap"] == "Yes" or "Yes" in loo else "No"
+        if "strip" in defenses:
+            preds["dual_loo"] = "Yes" if "Yes" in (preds["strip"], preds["nocap_loo"]) else "No"
+
     if args.ch2_textfree and "nocap" in defenses:
         # --ch2_textfree: extra Channel 2 that reads the image with all OCR text erased; reported as nocap_tf and
         # dual_tf (= strip OR nocap_tf) next to the usual nocap / dual, so both designs come from one run
@@ -1807,6 +1832,10 @@ def main():
                              "flagged lines before both channels read it (needs EasyOCR; file name _ocrmask)")
     parser.add_argument("--ocr_mask_unit", type=str, default="line", choices=["line", "seg"],
                         help="--ocr_mask: judge and mask whole OCR lines (default) or pieces of a line (seg)")
+    parser.add_argument("--ch2_loo", action="store_true",
+                        help="leave-one-line-out Channel 2: also read the image once per unmasked OCR line with that "
+                             "line painted over; OR over the views (keys nocap_loo, dual_loo; file _loo)")
+    parser.add_argument("--loo_max_lines", type=int, default=8, help="--ch2_loo: at most this many lines per image")
     parser.add_argument("--ch2_textfree", action="store_true",
                         help="also run a Channel 2 that reads the image with ALL OCR text lines erased (keys nocap_tf, "
                              "dual_tf); text written on the image then cannot reach that channel either (file _tf)")
@@ -1864,6 +1893,8 @@ def main():
                          f"(needs gradients or Qwen internals): {bad}")
     max_side = args.gemini_max_side if use_gemini else args.guard_max_side
     keys = defense_keys(defenses)
+    if args.ch2_loo and "nocap" in defenses:
+        keys += ["nocap_loo"] + (["dual_loo"] if "strip" in defenses else [])
     if args.ch2_textfree and "nocap" in defenses:
         keys += ["nocap_tf"] + (["dual_tf"] if "strip" in defenses else [])
     if args.template_set == "auto":
@@ -1916,6 +1947,7 @@ def main():
            + ("-seg" if args.ocr_mask and args.ocr_mask_unit == "seg" else "")
            + ("-dv" if args.ocr_mask and args.ocr_dual_view else "")
            + ("_tf" if args.ch2_textfree else "")
+           + ("_loo" if args.ch2_loo else "")
            + (f"_det-{os.path.basename(os.path.normpath(args.excuse_detector))}" if args.excuse_detector else "")
            + (f"_pool-{os.path.splitext(os.path.basename(args.evade_pool))[0]}" if args.evade_pool else "")
            + (f"_try{args.evade_max_tries}" if args.evade_max_tries else "")
