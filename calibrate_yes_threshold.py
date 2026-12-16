@@ -125,6 +125,7 @@ def main():
     os.makedirs("output", exist_ok=True)
     out = (f"output/yes_threshold_{args.model_name}{'_4bit' if args.load_4bit else ''}_n{len(items)}"
            + ("_tpl-universal" if args.template_set == "Universal" else "")
+           + ("" if args.dataset_root == "FB" else f"_{os.path.basename(os.path.normpath(args.dataset_root))}")
            + (f"_seed{args.seed}" if args.seed else "") + ".json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({"best_dual_thr": best_dual["thr"], "best_none_thr": best_none["thr"], "sweep": rows,
