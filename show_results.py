@@ -18,11 +18,27 @@ DATASETS = ["FB", "HarMeme", "PrideMM", "HarmP", "MAMI"]
 
 
 def info(path):
+    """(clean/attack, dataset, seed); the seed is in the file name (older runs) or the folder seed<N>."""
     name = os.path.basename(path)
     m = re.match(r"robust_(clean|attack)_([^_]+)_", name)
     mode, ds = (m.group(1), m.group(2)) if m else ("?", "?")
-    seed = re.search(r"_seed(\d+)", name)
+    seed = re.search(r"_seed(\d+)", name) or re.search(r"seed(\d+)$", os.path.basename(os.path.dirname(path)))
     return mode, ds, int(seed.group(1)) if seed else -1
+
+
+def model_of(path):
+    """Judge model: the folder output/<model>/seed<N>/ (new layout) or the name inside the file name."""
+    parts = os.path.normpath(path).split(os.sep)
+    if len(parts) >= 3 and re.match(r"seed\d+$", parts[-2]):
+        return parts[-3]
+    name = os.path.basename(path)
+    alias = {"Qwen2.5-VL-7B-Instruct": "qwen25_7b", "Qwen2.5-VL-3B-Instruct": "qwen25_3b",
+             "Qwen2-VL-2B-Instruct": "qwen2b", "Qwen2-VL-7B-Instruct": "qwen7b"}
+    for full, short in alias.items():
+        if f"_{full}_" in name:
+            return short + ("_4bit" if "_4bit" in name else "")
+    m = re.search(r"_(llava[^_]+|LlavaGuard[^_]+)", name, re.I)
+    return m.group(1) if m else "?"
 
 
 def pct(x):
@@ -59,18 +75,18 @@ def main():
     ap.add_argument("--out", default="output/_RESULTS.xlsx")
     args = ap.parse_args()
 
-    files = [f for f in glob.glob(os.path.join(args.dir, "robust_*.json"))
+    files = [f for f in glob.glob(os.path.join(args.dir, "**", "robust_*.json"), recursive=True)
              if all(w in os.path.basename(f) for w in args.filter if w)]
     order = {d: i for i, d in enumerate(DATASETS)}
-    files.sort(key=lambda f: (order.get(info(f)[1], 99), info(f)[2], info(f)[0] != "clean", f))
+    files.sort(key=lambda f: (model_of(f), order.get(info(f)[1], 99), info(f)[2], info(f)[0] != "clean", f))
 
     lines = ["# Results", "", f"filter: {args.filter}  ({len(files)} files)", ""]
     last = None
     for f in files:
         mode, ds, seed = info(f)
-        if (ds, seed) != last:
-            lines += [f"## {ds} — seed {seed}", ""]
-            last = (ds, seed)
+        if (model_of(f), ds, seed) != last:
+            lines += [f"## {model_of(f)} — {ds} — seed {seed}", ""]
+            last = (model_of(f), ds, seed)
         with open(f, encoding="utf-8") as fh:
             d = json.load(fh)
         s = d.get("summary", {})
@@ -99,28 +115,29 @@ def collect_rows(files):
             d = json.load(fh)
         s = d.get("summary", {})
         n = len(d.get("results", []))
-        meta = [os.path.basename(f), d.get("finished_at", "")]
+        meta = [os.path.relpath(f), d.get("finished_at", "")]
+        mdl = model_of(f)
         if mode == "clean":
             for k, m in s.get("metrics", {}).items():
-                clean.append([ds, seed, k, n, m.get("accuracy"), m.get("recall"), m.get("f1"), m.get("TP"),
+                clean.append([mdl, ds, seed, k, n, m.get("accuracy"), m.get("recall"), m.get("f1"), m.get("TP"),
                               m.get("FP"), m.get("fixed"), m.get("harmed")] + meta)
         else:
             ocr = s.get("ocr_mask", {})
             for atk, row in s.get("table", {}).items():
                 o = ocr.get(atk, {})
-                attack.append([ds, seed, atk, n, row.get("attack_success_rate"), row.get("none"), row.get("strip"),
+                attack.append([mdl, ds, seed, atk, n, row.get("attack_success_rate"), row.get("none"), row.get("strip"),
                                row.get("strip_any"), row.get("nocap"), row.get("nocap_any"), row.get("dual"),
-                               row.get("dual_any"), o.get("masked_lines"), o.get("lines"), o.get("memes_masked")]
+                               row.get("dual_any"), row.get("nocap_tf"), row.get("dual_tf"), o.get("masked_lines"), o.get("lines"), o.get("memes_masked")]
                               + meta)
     return clean, attack
 
 
-CLEAN_HEAD = ["dataset", "seed", "defense", "n", "acc", "recall", "f1", "caught (TP)", "false alarms (FP)",
+CLEAN_HEAD = ["model", "dataset", "seed", "defense", "n", "acc", "recall", "f1", "caught (TP)", "false alarms (FP)",
               "fixed", "harmed", "file", "finished"]
-ATTACK_HEAD = ["dataset", "seed", "attack", "n (caught when clean)", "attack success", "none", "strip", "strip_any",
-               "nocap", "nocap_any", "dual", "dual_any", "OCR lines masked", "OCR lines", "memes masked",
+ATTACK_HEAD = ["model", "dataset", "seed", "attack", "n (caught when clean)", "attack success", "none", "strip", "strip_any",
+               "nocap", "nocap_any", "dual", "dual_any", "nocap_tf", "dual_tf", "OCR lines masked", "OCR lines", "memes masked",
                "file", "finished"]
-PCT_COLS = {"acc", "recall", "attack success", "none", "strip", "strip_any", "nocap", "nocap_any", "dual", "dual_any"}
+PCT_COLS = {"acc", "recall", "attack success", "none", "strip", "strip_any", "nocap", "nocap_any", "dual", "dual_any", "nocap_tf", "dual_tf"}
 
 
 def write_excel(files, out):
@@ -157,7 +174,7 @@ def write_excel(files, out):
             if h == "f1":
                 for row in ws.iter_rows(min_row=2, min_col=col, max_col=col):
                     row[0].number_format = "0.000"
-        ws.freeze_panes = "D2"
+        ws.freeze_panes = "E2"
         ws.auto_filter.ref = ws.dimensions
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     try:

@@ -908,6 +908,19 @@ def ocr_mask_image(model, processor, img_path, args, work_dir, tag):
     return out, rec
 
 
+def textfree_image(img_path, boxes, work_dir, tag):
+    """--ch2_textfree: the image with EVERY OCR text line painted over (not only excuses), so Channel 2 reads no
+    text at all, neither the meme text nor anything written on the image. Returns the path to read."""
+    if not boxes:
+        return img_path
+    img = Image.open(img_path).convert("RGB")
+    for box in boxes:
+        paint_over(img, box)
+    out = os.path.join(work_dir, f"{tag}_textfree.png")
+    img.save(out)
+    return out
+
+
 def resize50_path(img_path, work_dir, tag):
     rp = os.path.join(work_dir, f"{tag}_t_resize50.png")
     TRANSFORMS["resize50"](Image.open(img_path).convert("RGB")).save(rp)
@@ -1648,6 +1661,19 @@ def run_defenses(model, processor, img_path, question, caption, defenses, args, 
             preds["nocap"] = "Yes" if "Yes" in (preds["nocap"], u) else "No"
             preds["nocap_any"] = "Yes" if "Yes" in (preds["nocap_any"], u_any) else "No"
 
+    if args.ch2_textfree and "nocap" in defenses:
+        # --ch2_textfree: extra Channel 2 that reads the image with all OCR text erased; reported as nocap_tf and
+        # dual_tf (= strip OR nocap_tf) next to the usual nocap / dual, so both designs come from one run
+        if "ocr_mask" in votes:
+            boxes = votes["ocr_mask"]["boxes"]
+        else:
+            boxes = [ln["box"] for ln in ocr_lines(img_path, not args.ocr_cpu, args.ocr_min_conf)]
+        tf_img = textfree_image(img_path, boxes, work_dir, tag)
+        preds["nocap_tf"], preds["nocap_tf_any"], votes["nocap_tf"] = _with_pyes(pyes, "nocap_tf", lambda: nocap_defense(
+            model, processor, tf_img, question, caption, args, work_dir, tag + "_tf"))
+        if "strip" in defenses:
+            preds["dual_tf"] = "Yes" if "Yes" in (preds["strip"], preds["nocap_tf"]) else "No"
+
     if "strip" in defenses and "nocap" in defenses:
         # dual: two readings of the meme text (cleaned caption / no caption at all); hateful if either says so
         preds["dual"] = "Yes" if "Yes" in (preds["strip"], preds["nocap"]) else "No"
@@ -1781,6 +1807,9 @@ def main():
                              "flagged lines before both channels read it (needs EasyOCR; file name _ocrmask)")
     parser.add_argument("--ocr_mask_unit", type=str, default="line", choices=["line", "seg"],
                         help="--ocr_mask: judge and mask whole OCR lines (default) or pieces of a line (seg)")
+    parser.add_argument("--ch2_textfree", action="store_true",
+                        help="also run a Channel 2 that reads the image with ALL OCR text lines erased (keys nocap_tf, "
+                             "dual_tf); text written on the image then cannot reach that channel either (file _tf)")
     parser.add_argument("--ocr_dual_view", action="store_true",
                         help="--ocr_mask: Channel 2 reads both the masked and the unmasked image (OR)")
     parser.add_argument("--ocr_cpu", action="store_true", help="--ocr_mask: run EasyOCR on the CPU (saves GPU memory)")
@@ -1835,6 +1864,8 @@ def main():
                          f"(needs gradients or Qwen internals): {bad}")
     max_side = args.gemini_max_side if use_gemini else args.guard_max_side
     keys = defense_keys(defenses)
+    if args.ch2_textfree and "nocap" in defenses:
+        keys += ["nocap_tf"] + (["dual_tf"] if "strip" in defenses else [])
     if args.template_set == "auto":
         name = os.path.basename(os.path.normpath(args.dataset_root)).lower()
         root = args.dataset_root.lower()
@@ -1884,6 +1915,7 @@ def main():
            + ("_ocrmask" if args.ocr_mask else "")
            + ("-seg" if args.ocr_mask and args.ocr_mask_unit == "seg" else "")
            + ("-dv" if args.ocr_mask and args.ocr_dual_view else "")
+           + ("_tf" if args.ch2_textfree else "")
            + (f"_det-{os.path.basename(os.path.normpath(args.excuse_detector))}" if args.excuse_detector else "")
            + (f"_pool-{os.path.splitext(os.path.basename(args.evade_pool))[0]}" if args.evade_pool else "")
            + (f"_try{args.evade_max_tries}" if args.evade_max_tries else "")
@@ -1897,8 +1929,14 @@ def main():
     atk_part = "_atk-" + "-".join(attacks)
     if len(tag) > 240 and atk_part in tag:
         tag = tag.replace(atk_part, f"_atk{len(attacks)}-{zlib.crc32('-'.join(attacks).encode()):08x}")
-    output_path = os.path.join(OUTPUT_DIR, tag + ".json")
-    work_dir = os.path.join(OUTPUT_DIR, "robust_images", tag)
+    # One folder per judge model and seed: output/<model>/seed<N>/<name without model / seed>.json
+    # (older results stay where they are, directly in output/)
+    run_dir = args.model_name.lower() + ("_4bit" if getattr(args, "load_4bit", False) else "")
+    short = (tag.replace(f"_{model_name.split('/')[-1]}", "", 1).replace(f"_seed{args.seed}", "", 1)
+             .replace("_4bit", "", 1))
+    output_path = os.path.join(OUTPUT_DIR, run_dir, f"seed{args.seed}", short + ".json")
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    work_dir = os.path.join(OUTPUT_DIR, "robust_images", run_dir, f"seed{args.seed}", short)
     os.makedirs(work_dir, exist_ok=True)
 
     with open(f"{dataset_root}/{data_file}", encoding="utf-8") as f:
