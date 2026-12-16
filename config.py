@@ -27,6 +27,11 @@ MODEL_ALIAS_MAP = {
     "qwen7b": "Qwen/Qwen2-VL-7B-Instruct",
     "qwen25_3b": "Qwen/Qwen2.5-VL-3B-Instruct",
     "qwen25_7b": "Qwen/Qwen2.5-VL-7B-Instruct",
+    # newer judges (transformers 5 env pda5, README 1.2); fit a 16 GB GPU with --load_4bit / --load_8bit
+    "qwen35_9b": "Qwen/Qwen3.5-9B",
+    "qwen35_4b": "Qwen/Qwen3.5-4B",
+    "qwen3vl_8b": "Qwen/Qwen3-VL-8B-Instruct",
+    "qwen35_08b": "Qwen/Qwen3.5-0.8B",  # tiny, only for testing the code path
 }
 
 

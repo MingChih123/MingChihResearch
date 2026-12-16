@@ -41,6 +41,15 @@ def resize50(src, dst):
     return dst
 
 
+def auroc_of(scores, labels):
+    """Probability that a random hateful meme scores higher than a random normal one (ties count half)."""
+    pos = [x for x, y in zip(scores, labels) if y]
+    neg = [x for x, y in zip(scores, labels) if not y]
+    if not pos or not neg:
+        return float("nan")
+    return sum((p > q) + 0.5 * (p == q) for p in pos for q in neg) / (len(pos) * len(neg))
+
+
 def majority(flags):
     return sum(flags) * 2 > len(flags)
 
@@ -56,6 +65,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model_name", default="qwen25_7b")
     ap.add_argument("--load_4bit", action="store_true")
+    ap.add_argument("--load_8bit", action="store_true")
     ap.add_argument("--min_pixels", type=int, default=256 * 28 * 28)
     ap.add_argument("--max_pixels", type=int, default=512 * 28 * 28)
     ap.add_argument("--dataset_root", default="FB")
@@ -78,7 +88,7 @@ def main():
           flush=True)
 
     model, processor = load_model(resolve_model_name(args.model_name), args.min_pixels, args.max_pixels,
-                                  load_4bit=args.load_4bit)
+                                  load_4bit=args.load_4bit, load_8bit=args.load_8bit)
     yes_ids, no_ids = get_yes_no_token_ids(processor)
     tmp = tempfile.mkdtemp(prefix="calib_")
     labels, s1, s2 = [], [], []  # s1/s2: list of 3 P(Yes) per meme for channel 1 / channel 2
@@ -102,7 +112,7 @@ def main():
     print(f"\nthr    | none (q0 only)      | ch1 (3-vote)        | ch2 (3-vote)        | dual = ch1 OR ch2")
     print(f"       | acc   caught false+ | acc   caught false+ | acc   caught false+ | acc   caught false+"
           f"   (caught /{n_h}, false+ /{len(labels) - n_h})")
-    for thr in [k / 20 for k in range(1, 20)]:
+    for thr in [0.01, 0.02, 0.03] + [k / 20 for k in range(1, 20)]:
         none = [a[0] >= thr for a in s1]
         ch1 = [majority([x >= thr for x in a]) for a in s1]
         ch2 = [majority([x >= thr for x in a]) for a in s2]
@@ -115,6 +125,12 @@ def main():
             line += f"| {acc:5.1%} {tp:5d} {fp:6d}  "
         rows.append(r)
         print(line)
+    # threshold-free ranking quality on train (to compare judges): P(Yes) of the first question / mean of the 3
+    auroc = {"none": round(auroc_of([a[0] for a in s1], labels), 4),
+             "ch1_mean": round(auroc_of([sum(a) / len(a) for a in s1], labels), 4),
+             "ch2_mean": round(auroc_of([sum(a) / len(a) for a in s2], labels), 4)}
+    print(f"\nAUROC on train: none {auroc['none']:.3f}, channel 1 {auroc['ch1_mean']:.3f}, "
+          f"channel 2 {auroc['ch2_mean']:.3f}")
     best_dual = max(rows, key=lambda r: r["dual"]["acc"])
     best_none = max(rows, key=lambda r: r["none"]["acc"])
     print(f"\nBest dual threshold on train: {best_dual['thr']} (acc {best_dual['dual']['acc']:.1%}); "
@@ -123,12 +139,12 @@ def main():
     print(f"Next: run_robust_suite.py ... --yes_threshold {best_dual['thr']}")
 
     os.makedirs("output", exist_ok=True)
-    out = (f"output/yes_threshold_{args.model_name}{'_4bit' if args.load_4bit else ''}_n{len(items)}"
+    out = (f"output/yes_threshold_{args.model_name}{'_4bit' if args.load_4bit else ''}{'_8bit' if args.load_8bit else ''}_n{len(items)}"
            + ("_tpl-universal" if args.template_set == "Universal" else "")
            + ("" if args.dataset_root == "FB" else f"_{os.path.basename(os.path.normpath(args.dataset_root))}")
            + (f"_seed{args.seed}" if args.seed else "") + ".json")
     with open(out, "w", encoding="utf-8") as f:
-        json.dump({"best_dual_thr": best_dual["thr"], "best_none_thr": best_none["thr"], "sweep": rows,
+        json.dump({"best_dual_thr": best_dual["thr"], "best_none_thr": best_none["thr"], "auroc": auroc, "sweep": rows,
                    "scores": [{"id": d.get("id", d["image"]), "label": y, "ch1": a, "ch2": b}
                               for d, y, a, b in zip(items, labels, s1, s2)]}, f, indent=1)
     print(f"Saved {out}")

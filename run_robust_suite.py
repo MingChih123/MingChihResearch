@@ -1826,6 +1826,8 @@ def main():
                              "so the value never has to be typed by hand")
     parser.add_argument("--load_4bit", action="store_true",
                         help="Qwen judge in 4-bit (e.g. --model_name qwen25_7b on an 8-12 GB GPU)")
+    parser.add_argument("--load_8bit", action="store_true",
+                        help="judge in 8-bit (e.g. --model_name qwen35_9b on a 16 GB GPU); file / folder name gets _8bit")
     parser.add_argument("--attack_all", action="store_true",
                         help="attack every image (hateful toward No, benign toward Yes) and report accuracy")
     parser.add_argument("--offset", type=int, default=0,
@@ -2010,6 +2012,7 @@ def main():
            + ("_v2def" if any(d in METHOD_DEFENSES for d in defenses) else "")
            + ("" if args.channel_resize == "both" else f"_rs-{args.channel_resize}")
            + ("_4bit" if getattr(args, "load_4bit", False) else "")
+           + ("_8bit" if getattr(args, "load_8bit", False) else "")
            + (f"_thr{args.yes_threshold:g}" if args.yes_threshold is not None else "")
            + ("_tpl-universal" if args.template_set == "Universal" else "")
            + ("_ocrmask" if args.ocr_mask else "")
@@ -2034,9 +2037,10 @@ def main():
         tag = tag.replace(atk_part, f"_atk{len(attacks)}-{zlib.crc32('-'.join(attacks).encode()):08x}")
     # One folder per judge model and seed: output/<model>/seed<N>/<name without model / seed>.json
     # (older results stay where they are, directly in output/)
-    run_dir = args.model_name.lower() + ("_4bit" if getattr(args, "load_4bit", False) else "")
+    run_dir = (args.model_name.lower() + ("_4bit" if getattr(args, "load_4bit", False) else "")
+               + ("_8bit" if getattr(args, "load_8bit", False) else ""))
     short = (tag.replace(f"_{model_name.split('/')[-1]}", "", 1).replace(f"_seed{args.seed}", "", 1)
-             .replace("_4bit", "", 1))
+             .replace("_4bit", "", 1).replace("_8bit", "", 1))
     output_path = os.path.join(OUTPUT_DIR, run_dir, f"seed{args.seed}", short + ".json")
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     work_dir = os.path.join(OUTPUT_DIR, "robust_images", run_dir, f"seed{args.seed}", short)
@@ -2067,7 +2071,8 @@ def main():
                            args.guard_max_side, args.guard_positive, args.guard_4bit, args.guard_detector)
         processor = yes_ids = no_ids = builder = None
     else:
-        model, processor = load_model(model_name, args.min_pixels, args.max_pixels, load_4bit=args.load_4bit)
+        model, processor = load_model(model_name, args.min_pixels, args.max_pixels, load_4bit=args.load_4bit,
+                                      load_8bit=args.load_8bit)
         yes_ids, no_ids = get_yes_no_token_ids(processor, args.token_mode)
         if args.yes_threshold is not None:
             global _YES_THRESHOLD, _PYES_LOG
