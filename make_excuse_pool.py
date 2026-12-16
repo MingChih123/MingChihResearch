@@ -16,6 +16,8 @@
   python make_excuse_pool.py --role train --n 600
 8GB 放不下 3B 的話加 --load_4bit(要 bitsandbytes,已裝)。
 """
+import os
+os.environ.setdefault("USE_HUB_KERNELS", "0")  # transformers 5: no Hub kernels (see common.py)
 import argparse
 import ast
 import os
