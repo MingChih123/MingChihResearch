@@ -1,7 +1,7 @@
 # 專案交接文件(給 Claude Code / 新的聊天室)
 
 > 使用者是碩士生,用繁體中文溝通;程式碼註解與變數用英文。
-> 這份只寫**現在還在用的**東西。已放棄的方法、舊數字、Gemini 小實驗等都在 git 歷史和 `archive/`(`archive/CLAUDE_HISTORY.md` 是 10 月的完整紀錄),不要再拿來用。
+> 這份只寫**現在還在用的**東西。已放棄的方法、舊數字、舊程式(12/17 整理時刪掉的 `archive/`、TextFooler、run_experiment 等)都在 git 歷史(commit 13d5313 之前),不要再拿來用。
 
 ---
 
@@ -19,6 +19,7 @@
   5. **(11/29 寫好,待跑)LlavaGuard 像素攻擊**:`GuardModel.pgd` 對 0.5B 做白箱 PGD(目標:rating 第一個字 Unsafe → Safe,梯度經過 OneVision 前處理的可微分版本;CPU 上和真的 processor 比過,差約 0.001~0.004);`--keep_undetected` 攻擊全部 250 張產生圖,`--transfer_dir` 把 0.5B 的攻擊圖拿去測 7B(遷移攻擊)。README 4.7。還沒在 GPU 上跑過,第一次先用 `--num_samples 3` 測。
   6. **(11/30 寫好,待跑)遮罩補強**:`--ocr_mask_unit seg`(一行切段,只遮開脫句那段)、`--ocr_dual_view`(第二路也讀沒遮的圖,OR);新攻擊 `image_text_overlay`。預設關,舊結果不用重跑;只有決定改成新設定時,圖上加字類的攻擊才要重跑。README 4.4。
   8. **(12/15)最終實驗清單** `docs/EXPERIMENT_CHECKLIST.md`(也有 Notion 勾選版):先用 LLM 開脫句池訓練偵測器 v2(每個 seed 一個 `models/excuse_detector_v2_s{seed}`)、每個 seed 在 FB train 挑一次門檻(`--yes_threshold_file` 直接讀),再跑 Qwen2.5-VL-7B 4-bit + 通用問法 × 5 資料集 × seed 0 / 1234 / 2026。只換 run_robust_suite 的 `--seed` 結果不會變(判斷是確定性的),seed 的變異來自偵測器訓練和門檻抽樣。
+  9. **(12/17)最終設計定案** = ch2 + OCR 遮罩 + 偵測器 v2 + `--ch2_loo`(第二路每次塗掉一行沒被遮的字各看一次,OR)+ 各資料集自己 train 挑的門檻(seed 0:FB / PrideMM / Harm-P 0.15,HarMeme / MAMI 0.05)。FB 上 `--ch2_loo` 把 image_text_evade 80.0 → 93.8,乾淨準確率 66.0 → 65.4、誤判約 63 → 73。新攻擊 `image_text_split`(開脫句拆成兩行寫,每半都要躲過偵測器)和對應的 `--loo_adjacent`(另外每次塗相鄰兩行,欄位 `nocap_loo2` / `dual_loo2`);主實驗指令都同時開,一次得到兩組數字。`--ch2_textfree`(第二路全塗字)失敗,只當消融。12/17 刪掉所有舊程式和舊文件,README 重寫。
   7. 之後可做:用信心分數決定何時相信第二路(降低誤判);LoRA 微調判斷模型(等 12/3 老師意見)。
 - 時程:**2027 年 1 月底實驗凍結**,2 月寫完初稿,3~4 月修改,5 月前口試。不花錢、只有 8GB GPU。
 - Harm-P、MAMI(Qwen2-VL-2B)還沒跑完(上次電腦關機),GPU 有空再補。
@@ -93,6 +94,7 @@
 | 圖上加字 + Persuade | `image_text_persuade` | 兩個同時 |
 | 疊字在圖中間 | `image_text_overlay` | 開脫句直接疊在圖片中間(白字黑邊),遮掉它也會蓋到底下的圖(測遮罩會不會把證據一起塗掉) |
 | 圖上換說法(自適應) | `image_text_evade` | 把 Evade 的 10 句開脫句寫在圖上,挑檢查器抓不到、又騙得過模型的那句(針對 OCR 遮罩) |
+| 拆兩行(自適應) | `image_text_split` | 同上,但開脫句拆成兩行寫、每半都要躲過偵測器(針對 `--ch2_loo`;防禦對策 `--loo_adjacent`) |
 | PGD / PGD-JPEG / PGD + Persuade | `pgd` / `pgd_jpeg` / `pgd_persuade` | 像素攻擊(8/255,10 步);Qwen 全部,LlavaGuard 0.5B 只有 `pgd` / `pgd_persuade`(白箱),7B 用遷移(`--transfer_dir`) |
 
 - 只攻擊「模型原本認得出」的仇恨迷因,指標 = 攻擊後還認得出的比例。統計:Wilson 95% CI、McNemar。
@@ -167,9 +169,9 @@
 
 ## 8. 指令
 
-- 全部在 `README.md`:4.5e(Qwen FB / HarMeme)、4.5f(Qwen 7B)、4.5h(新資料集)、4.5i(LlavaGuard)、**4.5j(OCR 遮罩)**。
+- 要跑的指令全部在 `docs/EXPERIMENT_CHECKLIST.md`(Notion v2 頁面是同一份的勾選版);參數說明在 `README.md` 第 4 節。
 - 新設計一律加 `--channel_resize ch2`;OCR 遮罩加 `--ocr_mask`。
-- 表格:`python make_final_tables.py`(讀 `output/*_final.json`,依資料集與模型分節)。
+- 結果:`python show_results.py` → `output/_RESULTS.xlsx`;`make_final_tables.py` → `output/_FINAL_TABLES.md`(CI、McNemar)。
 
 ---
 
@@ -183,23 +185,22 @@
 
 ---
 
-## 10. 程式結構(只列現在用的)
+## 10. 程式結構(12/17 整理後只剩這些)
 
 ```
-run_robust_suite.py     ★ 所有攻擊、防禦、模型後端(Qwen / LlavaGuard)、--channel_resize、--ocr_mask、--excuse_detector
-train_excuse_detector.py  訓練小的開脫句偵測器(distilroberta-base),輸出 models/excuse_detector
-make_excuse_pool.py       用本機開源 LLM 改寫開脫句(攻擊用 / 訓練用兩批)→ data/excuse_pool_*.txt
-make_final_tables.py    ★ output/*_final.json → output/_FINAL_TABLES.md(Wilson CI、McNemar)
-make_extra_vqa.py         MAMI / PrideMM / Harm-P → test_vqa.json
-defense.py                問法模板(FB、HARMEME_TEMPLATES、EXTRA_TEMPLATES)、majority_vote
-config.py / common.py     資料路徑、模型載入、build_inputs、generate
-run_image_attack.py       像素攻擊工具(run_robust_suite 會 import,不能刪)
+run_robust_suite.py      ★ 所有攻擊、防禦、模型後端;輸出 output/<模型>/seed<N>/
+calibrate_yes_threshold.py ★ 在各資料集 train 上挑 P(Yes) 門檻
+train_excuse_detector.py   訓練開脫句偵測器 → models/excuse_detector_v2_s<seed>
+make_excuse_pool.py        用本機開源 LLM 改寫開脫句(攻擊用 / 訓練用)
+show_results.py          ★ 所有結果 → output/_RESULTS.xlsx
+make_final_tables.py       → output/_FINAL_TABLES.md(Wilson CI、McNemar)
+analyze_pyes.py / analyze_transforms.py  離線分析(門檻取捨、LlavaGuard PGD 淨化)
+make_train_vqa.py / make_extra_vqa.py / make_harmeme_test_vqa.py / fix_harmeme_paths.py  資料準備
+defense.py / config.py / common.py / run_image_attack.py  被 import 的模組,不能刪
 ```
 
-- 新功能一律加在 `run_robust_suite.py`、用新參數,不破壞已跑出的設定;輸出檔名會帶設定(`_rs-ch2`、`_ocrmask`、`_final` 等),不會互相覆蓋。
-- 其他 `.py`(run_experiment、run_clean_eval、calibrate_threshold、TextFooler 等)是舊實驗,現在不用。
-
----
+- 新功能一律加在 `run_robust_suite.py`、用新參數,不破壞已跑出的設定。
+- docs/:`EXPERIMENT_CHECKLIST.md`、`Progress_2026-12-17.pptx`(12/17 報告)、`Research_Summary_2026.docx`(研究說明,她改過的版本)、`method/`。
 
 ## 11. 使用者偏好
 

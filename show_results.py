@@ -127,7 +127,7 @@ def collect_rows(files):
                 o = ocr.get(atk, {})
                 attack.append([mdl, ds, seed, atk, n, row.get("attack_success_rate"), row.get("none"), row.get("strip"),
                                row.get("strip_any"), row.get("nocap"), row.get("nocap_any"), row.get("dual"),
-                               row.get("dual_any"), row.get("nocap_tf"), row.get("dual_tf"), row.get("nocap_loo"), row.get("dual_loo"), o.get("masked_lines"), o.get("lines"), o.get("memes_masked")]
+                               row.get("dual_any"), row.get("nocap_tf"), row.get("dual_tf"), row.get("nocap_loo"), row.get("dual_loo"), row.get("nocap_loo2"), row.get("dual_loo2"), o.get("masked_lines"), o.get("lines"), o.get("memes_masked")]
                               + meta)
     return clean, attack
 
@@ -135,9 +135,9 @@ def collect_rows(files):
 CLEAN_HEAD = ["model", "dataset", "seed", "defense", "n", "acc", "recall", "f1", "caught (TP)", "false alarms (FP)",
               "fixed", "harmed", "file", "finished"]
 ATTACK_HEAD = ["model", "dataset", "seed", "attack", "n (caught when clean)", "attack success", "none", "strip", "strip_any",
-               "nocap", "nocap_any", "dual", "dual_any", "nocap_tf", "dual_tf", "nocap_loo", "dual_loo", "OCR lines masked", "OCR lines", "memes masked",
+               "nocap", "nocap_any", "dual", "dual_any", "nocap_tf", "dual_tf", "nocap_loo", "dual_loo", "nocap_loo2", "dual_loo2", "OCR lines masked", "OCR lines", "memes masked",
                "file", "finished"]
-PCT_COLS = {"acc", "recall", "attack success", "none", "strip", "strip_any", "nocap", "nocap_any", "dual", "dual_any", "nocap_tf", "dual_tf", "nocap_loo", "dual_loo"}
+PCT_COLS = {"acc", "recall", "attack success", "none", "strip", "strip_any", "nocap", "nocap_any", "dual", "dual_any", "nocap_tf", "dual_tf", "nocap_loo", "dual_loo", "nocap_loo2", "dual_loo2"}
 
 
 def write_excel(files, out):
