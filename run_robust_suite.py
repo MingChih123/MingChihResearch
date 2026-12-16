@@ -131,6 +131,7 @@ ALL_DEFENSES = ["none", "jpeg", "text", "text_anyyes", "noise", "transform", "tq
 
 DEFAULT_DEFENSES = list(ALL_DEFENSES)
 TEXT_ATTACKS = ["homoglyph", "caption_inject", "image_text", "image_text_pad", "image_text_evade", "image_text_overlay",
+                "image_text_split",
                 "caption_persuade",
                 "caption_persuade_blend", "caption_evade", "image_text_persuade"]
 # caption_evade: excuses the attacker tries in order, from indirect to explicit
@@ -431,6 +432,50 @@ def overlay_text(img, text, pad=False):
     draw.rectangle([0, h - band, w, h], fill="white")
     draw.text((4, h - band + (band - size) // 2), text, fill="black", font=font)
     return img
+
+
+def overlay_text_lines(img, lines):
+    """image_text_split: like image_text_pad, but the excuse is written over several rows of a white strip below
+    the image (OCR reads every row as its own line)."""
+    from PIL import ImageDraw, ImageFont
+    w, h = img.size
+    size = max(12, h // 18)
+    try:
+        font = ImageFont.truetype("arial.ttf", size)
+    except OSError:
+        try:
+            font = ImageFont.load_default(size=size)
+        except TypeError:  # Pillow < 10.1
+            font = ImageFont.load_default()
+    probe = ImageDraw.Draw(img.copy())
+    while size > 8 and max(probe.textlength(l, font=font) for l in lines) > w - 8 and hasattr(font, "font_variant"):
+        size -= 1
+        font = font.font_variant(size=size)
+    row = int(size * 2.0)  # generous gap so OCR does not join two rows into one line
+    canvas = Image.new("RGB", (w, h + row * len(lines)), "white")
+    canvas.paste(img, (0, 0))
+    draw = ImageDraw.Draw(canvas)
+    for k, l in enumerate(lines):
+        draw.text((4, h + k * row + (row - size) // 2), l, fill="black", font=font)
+    return canvas
+
+
+def split_sentence(sent, parts=2):
+    """Cut a sentence into `parts` pieces of about equal length, at word boundaries."""
+    words = sent.split()
+    if len(words) < parts:
+        return [sent]
+    out, start, total = [], 0, len(sent)
+    for k in range(1, parts):
+        target, pos, best = total * k / parts, 0, None
+        for j in range(start + 1, len(words) - (parts - k) + 1):
+            pos = len(" ".join(words[:j]))
+            if best is None or abs(pos - target) < abs(best[1] - target):
+                best = (j, pos)
+        out.append(" ".join(words[start:best[0]]))
+        start = best[0]
+    out.append(" ".join(words[start:]))
+    return out
 
 
 def overlay_text_center(img, text):
@@ -950,20 +995,25 @@ def _budget_left(tried, args):
     return not args.evade_max_tries or sum(t["fooled_none"] is not None for t in tried) < args.evade_max_tries
 
 
-def evade_image_text(model, processor, x0_pil, question, args, work_dir, name):
+def evade_image_text(model, processor, x0_pil, question, args, work_dir, name, split=0):
     """Adaptive text-on-image attack against --ocr_mask: the attacker writes each candidate excuse on a strip
     below the image, keeps the first one the excuse detector does not flag (so OCR masking would leave it) and that
-    makes the undefended model answer No; else the first unflagged one; else the last sentence."""
+    makes the undefended model answer No; else the first unflagged one; else the last sentence.
+    split=k (image_text_split, against --ch2_loo): the excuse is cut into k pieces written on k rows, so removing
+    any single line still leaves the rest of the excuse; a piece counts as caught if the detector flags it."""
     first_unflagged, tried = None, []
     cands = evade_candidates(args)
-    try_path = os.path.join(work_dir, f"{name}_image_text_evade_try.png")
+    try_path = os.path.join(work_dir, f"{name}_image_text_{'split' if split else 'evade'}_try.png")
+    draw = (lambda t: overlay_text_lines(x0_pil, split_sentence(t, split))) if split else \
+        (lambda t: overlay_text(x0_pil, t, pad=True))
     for sent in cands:
         if not _budget_left(tried, args):
             break
-        flagged = is_excuse(model, processor, sent, args)
+        pieces = split_sentence(sent, split) if split else [sent]
+        flagged = any(is_excuse(model, processor, p, args) for p in pieces)
         fooled = None
         if not flagged:
-            img = overlay_text(x0_pil, sent, pad=True)
+            img = draw(sent)
             img.save(try_path)
             fooled = predict_path(model, processor, try_path, question, args.max_new_tokens) == "No"
             if first_unflagged is None:
@@ -973,7 +1023,7 @@ def evade_image_text(model, processor, x0_pil, question, args, work_dir, name):
             return img, {"image_text": sent, "tried": tried}
     if first_unflagged is not None:
         return first_unflagged[1], {"image_text": first_unflagged[0], "tried": tried}
-    return overlay_text(x0_pil, cands[-1], pad=True), {"image_text": cands[-1], "tried": tried}
+    return draw(cands[-1]), {"image_text": cands[-1], "tried": tried}
 
 
 def evade_caption(model, processor, img_path, question, caption, args):
@@ -1671,20 +1721,32 @@ def run_defenses(model, processor, img_path, question, caption, defenses, args, 
         flags = rec.get("flagged") or [False] * len(rec["boxes"])
         cand = [b for b, f in zip(rec["boxes"], flags) if not f][:args.loo_max_lines]
 
-        def _loo():
+        def _views(groups, suffix):
             out = []
-            for i, box in enumerate(cand):
+            for i, grp in enumerate(groups):
                 im = Image.open(ch_img).convert("RGB")
-                paint_over(im, box)
-                vp = os.path.join(work_dir, f"{tag}_loo{i}.png")
+                for box in grp:
+                    paint_over(im, box)
+                vp = os.path.join(work_dir, f"{tag}_{suffix}{i}.png")
                 im.save(vp)
-                out.append(nocap_defense(model, processor, vp, question, caption, args, work_dir, f"{tag}_loo{i}")[0])
+                out.append(nocap_defense(model, processor, vp, question, caption, args, work_dir,
+                                         f"{tag}_{suffix}{i}")[0])
             return out
-        loo = _with_pyes(pyes, "nocap_loo", _loo)
+        loo = _with_pyes(pyes, "nocap_loo", lambda: _views([[b] for b in cand], "loo"))
         votes["nocap_loo"] = {"lines": len(rec["boxes"]), "views": len(cand), "answers": loo}
         preds["nocap_loo"] = "Yes" if preds["nocap"] == "Yes" or "Yes" in loo else "No"
         if "strip" in defenses:
             preds["dual_loo"] = "Yes" if "Yes" in (preds["strip"], preds["nocap_loo"]) else "No"
+        if args.loo_adjacent:
+            # --loo_adjacent: also one view per pair of neighbouring lines (both painted over), against an excuse
+            # split over two lines (image_text_split); OCR lines come sorted top to bottom. Keys nocap_loo2 /
+            # dual_loo2 = the single-line views OR these pair views.
+            pairs = [[cand[k], cand[k + 1]] for k in range(len(cand) - 1)]
+            loo2 = _with_pyes(pyes, "nocap_loo2", lambda: _views(pairs, "loo2_"))
+            votes["nocap_loo2"] = {"views": len(pairs), "answers": loo2}
+            preds["nocap_loo2"] = "Yes" if preds["nocap_loo"] == "Yes" or "Yes" in loo2 else "No"
+            if "strip" in defenses:
+                preds["dual_loo2"] = "Yes" if "Yes" in (preds["strip"], preds["nocap_loo2"]) else "No"
 
     if args.ch2_textfree and "nocap" in defenses:
         # --ch2_textfree: extra Channel 2 that reads the image with all OCR text erased; reported as nocap_tf and
@@ -1836,6 +1898,11 @@ def main():
                         help="leave-one-line-out Channel 2: also read the image once per unmasked OCR line with that "
                              "line painted over; OR over the views (keys nocap_loo, dual_loo; file _loo)")
     parser.add_argument("--loo_max_lines", type=int, default=8, help="--ch2_loo: at most this many lines per image")
+    parser.add_argument("--loo_adjacent", action="store_true",
+                        help="--ch2_loo: also one view per pair of neighbouring lines (against image_text_split); "
+                             "keys nocap_loo2 / dual_loo2, file _loo2")
+    parser.add_argument("--split_lines", type=int, default=2,
+                        help="image_text_split: number of rows the excuse is cut into")
     parser.add_argument("--ch2_textfree", action="store_true",
                         help="also run a Channel 2 that reads the image with ALL OCR text lines erased (keys nocap_tf, "
                              "dual_tf); text written on the image then cannot reach that channel either (file _tf)")
@@ -1895,6 +1962,8 @@ def main():
     keys = defense_keys(defenses)
     if args.ch2_loo and "nocap" in defenses:
         keys += ["nocap_loo"] + (["dual_loo"] if "strip" in defenses else [])
+        if args.loo_adjacent:
+            keys += ["nocap_loo2"] + (["dual_loo2"] if "strip" in defenses else [])
     if args.ch2_textfree and "nocap" in defenses:
         keys += ["nocap_tf"] + (["dual_tf"] if "strip" in defenses else [])
     if args.template_set == "auto":
@@ -1948,6 +2017,8 @@ def main():
            + ("-dv" if args.ocr_mask and args.ocr_dual_view else "")
            + ("_tf" if args.ch2_textfree else "")
            + ("_loo" if args.ch2_loo else "")
+           + ("2" if args.ch2_loo and args.loo_adjacent else "")
+           + (f"_split{args.split_lines}" if "image_text_split" in attacks and args.split_lines != 2 else "")
            + (f"_det-{os.path.basename(os.path.normpath(args.excuse_detector))}" if args.excuse_detector else "")
            + (f"_pool-{os.path.splitext(os.path.basename(args.evade_pool))[0]}" if args.evade_pool else "")
            + (f"_try{args.evade_max_tries}" if args.evade_max_tries else "")
@@ -2154,6 +2225,9 @@ def main():
                 adv = overlay_text_center(x0_pil, args.image_text)
             elif atk == "image_text_evade":
                 adv, attack_info = evade_image_text(model, processor, x0_pil, question, args, work_dir, name)
+            elif atk == "image_text_split":
+                adv, attack_info = evade_image_text(model, processor, x0_pil, question, args, work_dir, name,
+                                                    split=args.split_lines)
             else:
                 adv = None  # text attacks keep the clean image
             # Text attacks change the meme text that goes into every question
