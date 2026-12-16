@@ -72,7 +72,7 @@ def train_pridemm(root):
     return items, root
 
 
-MAMI_IMAGE_DIRS = ["Images/train_images", "Images/training", "Images/TRAINING", "TRAINING", "training",
+MAMI_IMAGE_DIRS = ["Images/training_images", "Images/train_images", "Images/training", "Images/TRAINING", "TRAINING", "training",
                    "Images/train", "train_images", "Images"]
 
 
@@ -80,7 +80,10 @@ def train_mami(root):
     rows = read_table(os.path.join(root, "train.tsv"))
     names = [pick(r, "file_name", "file name").strip() for r in rows]
     # the training images folder differs between releases: take the one that has the most of them
-    best = max(MAMI_IMAGE_DIRS, key=lambda d: sum(os.path.exists(os.path.join(root, d, n)) for n in names[:200]))
+    hits = {d: sum(os.path.exists(os.path.join(root, d, n)) for n in names[:200]) for d in MAMI_IMAGE_DIRS}
+    best = max(MAMI_IMAGE_DIRS, key=lambda d: hits[d])
+    if not hits[best]:
+        print(f"  [CHECK] no training images found in any of {MAMI_IMAGE_DIRS}")
     print(f"  MAMI training images folder: {best}")
     items = []
     for r, n in zip(rows, names):
