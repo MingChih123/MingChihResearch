@@ -1,4 +1,8 @@
 # common.py
+import os
+# transformers 5 turns on Hub kernels by default and then fails when the `kernels` package is missing
+# (and the Qwen3.5 kernel needs triton, which Windows lacks). Off for every model we load; older transformers ignore it.
+os.environ.setdefault("USE_HUB_KERNELS", "0")
 import torch
 from transformers import Qwen2VLForConditionalGeneration, AutoProcessor
 from qwen_vl_utils import process_vision_info
