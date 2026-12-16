@@ -22,6 +22,10 @@ def load_model(model_name="Qwen/Qwen2-VL-2B-Instruct",
     else:
         from transformers import AutoModelForImageTextToText as ModelClass
     kw = {"torch_dtype": torch.bfloat16, "device_map": {"": 0} if torch.cuda.is_available() else "cpu"}
+    if not is_legacy_qwen(model_name):
+        # transformers 5 downloads "hub kernels" (fast GPU code) when the `kernels` package is installed; the one
+        # for Qwen3.5 needs triton, which Windows does not have. The plain PyTorch code gives the same results.
+        kw["use_kernels"] = False
     if load_4bit or load_8bit:
         from transformers import BitsAndBytesConfig
         kw["quantization_config"] = (BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16)
