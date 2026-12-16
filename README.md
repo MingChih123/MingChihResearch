@@ -61,6 +61,17 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available(), tor
 
 ---
 
+### 1.2 較新的判斷模型(Qwen3.5 / Qwen3-VL)用的環境 `pda5`
+
+Qwen3.5-9B(2026/2)、Qwen3-VL-8B 要 transformers 5,而它要 Python 3.11 和 torch 2.6 以上,所以另建 `pda5`(`pda`、`pda25` 都不動):
+```bash
+conda create -n pda5 python=3.11 -y -c conda-forge --override-channels & conda activate pda5 & pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
+pip install "transformers==5.27.1" accelerate qwen-vl-utils bitsandbytes numpy pillow openpyxl & pip install easyocr --no-deps & pip install opencv-python-headless scikit-image scipy shapely pyclipper ninja python-bidi PyYAML
+```
+- 模型別名(`config.py`):`qwen35_9b`(Qwen/Qwen3.5-9B)、`qwen3vl_8b`(Qwen/Qwen3-VL-8B-Instruct)、`qwen35_4b`。16GB 顯卡加 `--load_4bit`(或 `--load_8bit`,比較準但比較慢)。
+- Qwen3.5 會先「思考」再回答;程式已關掉思考(`enable_thinking=False`),第一個字就是 Yes / No。
+- 第一次跑會出現 `falling back to its reference PyTorch implementation` 的訊息,是 Windows 上沒有加速套件,結果一樣,只是慢一點。
+
 ## 2. 準備資料集
 
 資料集不放在 GitHub(太大、有授權限制)。放好後的結構:
