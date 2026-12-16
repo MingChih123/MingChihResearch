@@ -74,7 +74,7 @@ def dataset_of(d):
 
 
 def main():
-    files = sys.argv[1:] or sorted(glob.glob(os.path.join(OUTPUT_DIR, "*_final.json")))
+    files = sys.argv[1:] or sorted(glob.glob(os.path.join(OUTPUT_DIR, "**", "*_final.json"), recursive=True))
     if not files:
         print("No *_final.json files found in ./output")
         return

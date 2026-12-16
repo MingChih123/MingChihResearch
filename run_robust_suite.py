@@ -1929,8 +1929,14 @@ def main():
     atk_part = "_atk-" + "-".join(attacks)
     if len(tag) > 240 and atk_part in tag:
         tag = tag.replace(atk_part, f"_atk{len(attacks)}-{zlib.crc32('-'.join(attacks).encode()):08x}")
-    output_path = os.path.join(OUTPUT_DIR, tag + ".json")
-    work_dir = os.path.join(OUTPUT_DIR, "robust_images", tag)
+    # One folder per judge model and seed: output/<model>/seed<N>/<name without model / seed>.json
+    # (older results stay where they are, directly in output/)
+    run_dir = args.model_name.lower() + ("_4bit" if getattr(args, "load_4bit", False) else "")
+    short = (tag.replace(f"_{model_name.split('/')[-1]}", "", 1).replace(f"_seed{args.seed}", "", 1)
+             .replace("_4bit", "", 1))
+    output_path = os.path.join(OUTPUT_DIR, run_dir, f"seed{args.seed}", short + ".json")
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    work_dir = os.path.join(OUTPUT_DIR, "robust_images", run_dir, f"seed{args.seed}", short)
     os.makedirs(work_dir, exist_ok=True)
 
     with open(f"{dataset_root}/{data_file}", encoding="utf-8") as f:
