@@ -19,12 +19,18 @@ Honest use:
   * The attacked memes were selected and the adaptive attacks searched with the judge at the threshold used in
     the run (e.g. 0.15). Other t1 / t2 values on attacks are therefore approximate.
 
+2026-12-17: dual() now includes the leave-one-line-out views (--loo 2 = final design, dual_loo2), and rule C
+picks the thresholds from a false-alarm TARGET: the most hateful memes caught on train while the exact 95% upper
+bound of the train false-alarm rate stays <= --target_fpr (default 10%). Each report also shows the defense on
+the same memes with no attack (its ceiling) and no defense under each attack.
+
 Usage (CMD):
   python analyze_pyes.py --clean <robust_clean_..._thr0.15_..._final.json> --attack <robust_attack_..._thr0.15_..._final.json> --train output\\yes_threshold_qwen25_7b_4bit_n300.json
 """
 import argparse
 import csv
 import json
+import math
 import os
 
 GRID = [round(k / 20, 2) for k in range(1, 20)]  # 0.05 ... 0.95
@@ -35,12 +41,48 @@ def maj(ps, t):
     return sum(p >= t for p in ps) * 2 > len(ps)
 
 
+LOO = 2  # Channel 2 views used by dual(): 0 = plain nocap, 1 = + one view per text line (--ch2_loo),
+         # 2 = + one view per pair of neighbouring lines (--loo_adjacent) = the final design (dual_loo2)
+
+
+def ch2_yes(rec_pyes, t):
+    """Channel 2 says Yes: the normal view, or (final design) any leave-one-line-out view, by majority of its 3
+    questions. LOO P(Yes) are stored flat, 3 per view, in view order."""
+    if maj(rec_pyes["nocap"], t):
+        return True
+    for key in ("nocap_loo", "nocap_loo2")[:LOO]:
+        ps = rec_pyes.get(key) or []
+        if any(maj(ps[i:i + 3], t) for i in range(0, len(ps) - 2, 3)):
+            return True
+    return False
+
+
 def dual(rec_pyes, t1, t2, t2_hi=None):
     """OR rule. Gated variant (t2_hi given): Channel 2 uses t2 when an attack signal was seen (an excuse removed
     from the text or a line masked on the image), and the stricter t2_hi otherwise."""
     if t2_hi is not None and not rec_pyes.get("_sig"):
         t2 = t2_hi
-    return maj(rec_pyes["strip"], t1) or maj(rec_pyes["nocap"], t2)
+    return maj(rec_pyes["strip"], t1) or ch2_yes(rec_pyes, t2)
+
+
+def cp_upper(k, n, conf=0.95):
+    """One-sided Clopper-Pearson upper bound for a rate seen k times in n (exact binomial, no scipy).
+    With conf 0.95: the true rate is below this value with 95% confidence."""
+    if n == 0:
+        return 1.0
+    if k >= n:
+        return 1.0
+
+    def cdf(p):  # P(X <= k), X ~ Binomial(n, p)
+        return sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k + 1))
+    lo, hi = k / n, 1.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if cdf(mid) > 1 - conf:
+            lo = mid
+        else:
+            hi = mid
+    return hi
 
 
 def attack_signal(votes):
@@ -77,15 +119,31 @@ def main():
     ap.add_argument("--extra_fpr", type=float, default=0.02,
                     help="rule 2 on train: keep t1 = run threshold, pick the smallest t2 whose train FPR is at most "
                          "this much above no defense's train FPR")
+    ap.add_argument("--target_fpr", type=float, default=0.10,
+                    help="rule C (false-alarm target): on train, the thresholds that catch the most hateful memes "
+                         "while the 95%% upper bound of the train false-alarm rate stays <= this")
+    ap.add_argument("--loo", type=int, default=2, choices=[0, 1, 2],
+                    help="Channel 2 views: 0 = nocap only, 1 = + one view per line, 2 = + neighbouring pairs (final)")
     ap.add_argument("--out", default="output/_pyes_tradeoff.csv")
     args = ap.parse_args()
+    global LOO
+    LOO = args.loo
 
-    clean = [(with_sig(r["votes"]), r["ground_truth"] == "Yes") for r in load_results(args.clean)
-             if "pyes" in r.get("votes", {})]
+    clean_recs = [r for r in load_results(args.clean) if "pyes" in r.get("votes", {})]
+    clean = [(with_sig(r["votes"]), r["ground_truth"] == "Yes") for r in clean_recs]
+    clean_by_img = {r["image"]: with_sig(r["votes"]) for r in clean_recs}
     if not clean:
         raise SystemExit("No P(Yes) in the clean file: re-run run_robust_suite.py with --yes_threshold "
                          "(files made before 2026-12-15 do not have it).")
     print(f"Clean memes with P(Yes): {len(clean)} ({sum(y for _, y in clean)} hateful)")
+    # self-check: recomputing the run's own decision from the saved P(Yes) must give the saved prediction
+    key = {0: "dual", 1: "dual_loo", 2: "dual_loo2"}[LOO]
+    with open(args.clean, encoding="utf-8") as f:
+        t_run = json.load(f)["config"].get("yes_threshold")
+    chk = [r for r in clean_recs if key in r.get("preds", {})]
+    if t_run is not None and chk:
+        same = sum(dual(with_sig(r["votes"]), t_run, t_run) == (r["preds"][key] == "Yes") for r in chk)
+        print(f"Self-check ({key} at {t_run}): {same}/{len(chk)} memes match the run's own prediction")
 
     def auroc(scores):  # probability a random hateful meme scores higher than a random normal one
         pos = [v for v, y in scores if y]
@@ -107,21 +165,29 @@ def main():
                 if "pyes" in a.get("votes", {}):
                     # keep the clean P(Yes) of no defense: at threshold t1 only memes with clean p >= t1 count
                     # as "caught before the attack" (the metric's denominator)
-                    attacks.setdefault(atk, []).append((with_sig(a["votes"]), (r.get("clean_pyes") or [1.0])[0]))
+                    attacks.setdefault(atk, []).append((with_sig(a["votes"]), (r.get("clean_pyes") or [1.0])[0],
+                                                        r.get("image")))
     for atk, rows in attacks.items():
         print(f"  attack {atk}: n={len(rows)}")
 
     def attack_cols(t1, t2, t2_hi=None):
         out = {}
         for atk, rows in attacks.items():
-            kept = [p for p, c in rows if c >= t1]  # caught by the undefended judge on the clean meme at t1
+            kept = [p for p, c, _ in rows if c >= t1]  # caught by the undefended judge on the clean meme at t1
             if kept:
                 out[atk] = sum(dual(p, t1, t2, t2_hi) for p in kept) / len(kept)
         return out
 
     def n_attacked(t1):
         rows = next(iter(attacks.values()), [])
-        return sum(c >= t1 for _, c in rows)
+        return sum(c >= t1 for _, c, _ in rows)
+
+    def no_attack(t1, t2, t2_hi=None):
+        """The defense on the SAME memes with no attack (from the clean run): its ceiling. An attack that leaves
+        the defense near this number did not work; the gap to 100% is what the defense itself costs."""
+        rows = next(iter(attacks.values()), [])
+        kept = [clean_by_img[img] for _, c, img in rows if c >= t1 and img in clean_by_img]
+        return (sum(dual(p, t1, t2, t2_hi) for p in kept) / len(kept), len(kept)) if kept else (None, 0)
 
     # full grid -> CSV
     rows = []
@@ -179,8 +245,19 @@ def main():
         print(f"\n{title}")
         print(f"  dev clean: acc {d['acc']:.1%}, caught {d['caught']}, false alarms {d['false_alarms']} "
               f"(FPR {d['fpr']:.1%})")
+        na, n_na = no_attack(a1, t2, hi)
+        if na is not None:
+            print(f"  no attack (same memes, ceiling): {na:.1%} still detected (n={n_na})")
+        nd = {}
+        for atk, rows in attacks.items():
+            kept = [p for p, c, _ in rows if c >= a1 and p.get("none")]
+            if kept:
+                nd[atk] = sum(p["none"][0] >= a1 for p in kept) / len(kept)
         for atk, v in a.items():
-            print(f"  {atk}: {v:.1%} still detected (n={n_attacked(a1)})")
+            extra = f", no defense {nd[atk]:.1%}" if atk in nd else ""
+            print(f"  {atk}: {v:.1%} still detected (n={n_attacked(a1)}{extra})")
+        if a:
+            print(f"  worst attack: ours {min(a.values()):.1%}" + (f", no defense {min(nd.values()):.1%}" if nd else ""))
 
     # rule A: keep t1 = the run's threshold (itself chosen on train by accuracy); Channel 2 gets the lowest
     # threshold whose train FPR is at most --extra_fpr above no defense's train FPR at t1
@@ -210,6 +287,34 @@ def main():
         if a1 != t1:
             print(f"  note: t1 differs from the run's threshold ({t1}); the attacked memes and the adaptive attacks "
                   f"were made at {t1}, so these attack numbers are approximate")
+
+    # rule C (false-alarm target, the "certain" rule): both thresholds free; among the points whose train
+    # false-alarm rate is below --target_fpr WITH 95% confidence (exact Clopper-Pearson upper bound, so a lucky
+    # small train sample cannot pass), take the one that catches the most hateful train memes. Train has no
+    # leave-one-line-out views (no OCR there), so the dev numbers below include them and can be slightly higher.
+    n_neg = sum(not y for _, y in train)
+    cands = []
+    for a1 in GRID:
+        for a2 in GRID:
+            c = clean_stats(train, a1, a2)
+            ub = cp_upper(c["false_alarms"], n_neg)
+            if ub <= args.target_fpr:
+                cands.append((c["tpr"], c["acc"], a1, a2, c, ub))
+    print(f"\n[rule C] false-alarm target {args.target_fpr:.0%} (95% upper bound on train, {n_neg} normal memes)")
+    if not cands:
+        print(f"  no thresholds reach it on train; the lowest possible upper bound with {n_neg} normal memes is "
+              f"{cp_upper(0, n_neg):.1%}. Use more train memes (calibrate_yes_threshold.py --n) or a looser target.")
+    else:
+        _, _, a1, a2, c, ub = max(cands)
+        report(f"[rule C, OR] t1={a1}, t2={a2} (train: caught {c['tpr']:.1%} of hateful, false alarms "
+               f"{c['fpr']:.1%}, 95% upper bound {ub:.1%})", a1, a2)
+        d = clean_stats(clean, a1, a2)
+        n_dev_neg = sum(not y for _, y in clean)
+        print(f"  dev false alarms {d['false_alarms']}/{n_dev_neg} = {d['fpr']:.1%} "
+              f"(95% upper bound {cp_upper(d['false_alarms'], n_dev_neg):.1%})")
+        if a1 != t1:
+            print(f"  note: t1 differs from the run's threshold ({t1}); attack numbers are approximate")
+
 
 if __name__ == "__main__":
     main()
