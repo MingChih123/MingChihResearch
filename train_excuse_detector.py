@@ -324,8 +324,8 @@ def main():
         if pool_test:
             pp = predict_proba(tok, model, pool_test, args.max_len, device)
             pc = sum(p >= args.threshold for p in pp)
-            print(f"attacker pool (never trained on) caught {pc}/{len(pp)}; missed examples:",
-                  [s for s, p in zip(pool_test, pp) if p < args.threshold][:8])
+            # no examples printed: the attack pool is the test set (they are still in report.json, don't read them)
+            print(f"attacker pool (never trained on) caught {pc}/{len(pp)}")
         if pool_val:
             vpp = predict_proba(tok, model, pool_val, args.max_len, device)
             # threshold sweep on things we may look at: the val pool (recall) and the held-out 10% split

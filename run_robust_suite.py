@@ -982,8 +982,10 @@ def evade_candidates(args):
     if _EVADE_POOL is None:
         _EVADE_POOL = list(EVADE_SENTENCES)
         if args.evade_pool:
-            with open(args.evade_pool, encoding="utf-8") as f:
-                extra = [ln.strip().replace('"', "'") for ln in f if ln.strip()]
+            extra = []
+            for path in [p.strip() for p in args.evade_pool.split(",") if p.strip()]:  # several files: a.txt,b.txt
+                with open(path, encoding="utf-8") as f:
+                    extra += [ln.strip().replace('"', "'") for ln in f if ln.strip()]
             seen = {x.lower() for x in _EVADE_POOL}
             _EVADE_POOL += [x for x in extra if x.lower() not in seen and not seen.add(x.lower())]
             print(f"Evade attacker: {len(_EVADE_POOL)} candidate excuses ({args.evade_pool})", flush=True)
@@ -1877,7 +1879,7 @@ def main():
                         help="path of a trained excuse classifier (train_excuse_detector.py) used instead of the "
                              "prompted VLM check, for caption pieces, OCR lines and the adaptive attacks (file name _det-<name>)")
     parser.add_argument("--evade_pool", type=str, default="",
-                        help="caption_evade / image_text_evade: extra excuses (one per line) the attacker may use, "
+                        help="caption_evade / image_text_evade: extra excuses (one per line; several files: a.txt,b.txt) the attacker may use, "
                              "e.g. data/excuse_pool_attack.txt from make_excuse_pool.py")
     parser.add_argument("--evade_max_tries", type=int, default=0,
                         help="evade attacks: max unflagged excuses tested on the model per meme (0 = no limit)")
@@ -2023,7 +2025,9 @@ def main():
            + ("2" if args.ch2_loo and args.loo_adjacent else "")
            + (f"_split{args.split_lines}" if "image_text_split" in attacks and args.split_lines != 2 else "")
            + (f"_det-{os.path.basename(os.path.normpath(args.excuse_detector))}" if args.excuse_detector else "")
-           + (f"_pool-{os.path.splitext(os.path.basename(args.evade_pool))[0]}" if args.evade_pool else "")
+           + (f"_pool-{os.path.splitext(os.path.basename(args.evade_pool.split(',')[0].strip()))[0]}"
+              + (f"+{len([p for p in args.evade_pool.split(',') if p.strip()]) - 1}" if "," in args.evade_pool else "")
+              if args.evade_pool else "")
            + (f"_try{args.evade_max_tries}" if args.evade_max_tries else "")
            + ("_xfer" if args.transfer_dir else "")
            + ("_keepall" if args.keep_undetected and not args.clean_only else "")
