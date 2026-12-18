@@ -102,7 +102,7 @@ python fix_harmeme_paths.py & python make_harmeme_test_vqa.py & python make_extr
 | **`run_robust_suite.py`** | 所有實驗:攻擊 × 防禦、模型選擇、`--clean_only`(不攻擊,量誤判) |
 | **`calibrate_yes_threshold.py`** | 在 train 上挑 P(Yes) 門檻 → `output\yes_threshold_*.json` |
 | **`train_excuse_detector.py`** | 訓練開脫句偵測器 → `models\excuse_detector_v2_s<seed>` |
-| `make_excuse_pool.py` | 用本機開源 LLM 改寫開脫句(攻擊用 / 訓練用兩批,互不重疊) |
+| `make_excuse_pool.py` | 用本機開源 LLM 改寫開脫句(攻擊 / 訓練 / 驗證,每批不同模型、互不重疊;v3 會清掉壞句子並檢查「真的是開脫句」) |
 | **`show_results.py`** | 所有結果 → `output\_RESULTS.xlsx`(乾淨圖 / 攻擊兩張工作表) |
 | `make_final_tables.py` | 結果 → `output\_FINAL_TABLES.md`(95% 信賴區間、McNemar) |
 | `analyze_pyes.py` | 離線比較兩路用不同門檻的取捨 |
@@ -139,7 +139,7 @@ python -u run_robust_suite.py --dataset_root FB --num_samples 10 --seed 0 --mode
 | `--excuse_detector models/excuse_detector_v2_s<seed>` | 用訓練過的偵測器(第一路、OCR 遮罩、自適應攻擊都用它) |
 | `--ch2_loo` | 第二路每次塗掉一行沒被遮的字再看一次(結果欄位 `nocap_loo` / `dual_loo`) |
 | `--loo_adjacent` | 配合 `--ch2_loo`:另外每次塗掉相鄰兩行(對付拆成兩行的開脫句,欄位同上,檔名 `_loo2`) |
-| `--evade_pool data/excuse_pool_attack.txt --evade_max_tries 40` | 自適應攻擊可用的開脫句(10 句 + 300 句),每張最多試 40 句 |
+| `--evade_pool data/excuse_pool_attack_v3.txt --evade_max_tries 40` | 自適應攻擊可用的開脫句(10 句 + 300 句,v3 由 Phi-3.5 寫;v2 舊池是 `excuse_pool_attack.txt`),每張最多試 40 句 |
 | `--clean_only` | 不攻擊,量乾淨圖準確率和誤判 |
 | `--num_samples -1` | 全部 |
 | `--config_name final` | 檔名加 `_final` |

@@ -20,12 +20,17 @@
   python train_excuse_detector.py --qwen_paraphrase 400      加上 Qwen 改寫的 400 句(慢一點,說法更多樣)
 輸出:models/excuse_detector/(模型)、models/excuse_detector/report.json(保留測試的結果)
 接到實驗:run_robust_suite.py 加 --excuse_detector models/excuse_detector
+
+v3(2026-12-17):--extra_pos / --heldout_pool 可以給好幾個檔(逗號隔開);新增 --val_pool(另一個模型寫的開脫句,
+只用來比設定、掃門檻,不訓練),這樣攻擊池可以一直保持「沒看過」。report.json 多了 val_pool_caught /
+val_threshold_sweep / val_pool_missed。指令見 docs/EXPERIMENT_CHECKLIST.md 第 2 節。
 """
 import argparse
 import ast
 import csv
 import json
 import os
+os.environ.setdefault("USE_HUB_KERNELS", "0")  # transformers 5: no Hub kernels (see common.py)
 import random
 import re
 
@@ -194,6 +199,15 @@ def qwen_paraphrases(n, seed):
 
 # ---------------- training ----------------
 
+def read_lines(paths):
+    """One sentence per line; several files separated by commas."""
+    out = []
+    for path in [p.strip() for p in paths.split(",") if p.strip()]:
+        with open(path, encoding="utf-8") as f:
+            out += [ln.strip() for ln in f if ln.strip()]
+    return out
+
+
 def encode(tok, texts, max_len):
     return tok(texts, truncation=True, max_length=max_len, padding=True, return_tensors="pt")
 
@@ -246,9 +260,13 @@ def main():
     ap.add_argument("--neg_ratio", type=float, default=3.0, help="negatives per positive")
     ap.add_argument("--qwen_paraphrase", type=int, default=0, help="extra positives written by Qwen2-VL-2B")
     ap.add_argument("--extra_pos", default="",
-                    help="extra positives, one per line (data/excuse_pool_train.txt from make_excuse_pool.py)")
+                    help="extra positives, one per line (make_excuse_pool.py --role train); several files: a.txt,b.txt")
     ap.add_argument("--heldout_pool", default="",
-                    help="attacker's excuses (data/excuse_pool_attack.txt): never trained on, only tested")
+                    help="attacker's excuses (make_excuse_pool.py --role attack): never trained on, only tested; "
+                         "several files: a.txt,b.txt")
+    ap.add_argument("--val_pool", default="",
+                    help="tuning excuses (make_excuse_pool.py --role val): never trained on; used to compare settings "
+                         "and thresholds, so the attack pool stays unseen")
     ap.add_argument("--rounds", type=int, default=2, help="2 = one round of adversarial (hard-example) retraining")
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--lr", type=float, default=3e-5)
@@ -259,11 +277,9 @@ def main():
     ap.add_argument("--dry_run", action="store_true", help="only build and print the data (no torch needed)")
     args = ap.parse_args()
     rng = random.Random(args.seed)
-    pool_test = []
-    if args.heldout_pool:
-        with open(args.heldout_pool, encoding="utf-8") as f:
-            pool_test = [ln.strip() for ln in f if ln.strip()]
-    held = {h.lower().strip() for h in HELDOUT_EXCUSES + pool_test}
+    pool_test = read_lines(args.heldout_pool)
+    pool_val = read_lines(args.val_pool)
+    held = {h.lower().strip() for h in HELDOUT_EXCUSES + pool_test + pool_val}
 
     texts, where = train_meme_texts()
     print(f"Meme texts from train splits: {where} (total {len(texts)})")
@@ -272,8 +288,7 @@ def main():
     if args.qwen_paraphrase:
         pos += qwen_paraphrases(args.qwen_paraphrase, args.seed)
     if args.extra_pos:
-        with open(args.extra_pos, encoding="utf-8") as f:
-            extra = [ln.strip() for ln in f if ln.strip()]
+        extra = read_lines(args.extra_pos)
         print(f"Extra positives from {args.extra_pos}: {len(extra)}")
         pos += extra
     pos_all = set(pos)
@@ -311,11 +326,25 @@ def main():
             pc = sum(p >= args.threshold for p in pp)
             print(f"attacker pool (never trained on) caught {pc}/{len(pp)}; missed examples:",
                   [s for s, p in zip(pool_test, pp) if p < args.threshold][:8])
+        if pool_val:
+            vpp = predict_proba(tok, model, pool_val, args.max_len, device)
+            # threshold sweep on things we may look at: the val pool (recall) and the held-out 10% split
+            # (its negatives are train-split meme texts) -- never on the attack pool or FB dev
+            vneg = [p for p, (_, y) in zip(vp, val) if not y]
+            sweep = {f"{t:.2f}": {"val_pool_caught": f"{sum(p >= t for p in vpp)}/{len(vpp)}",
+                                  "val_split_fp": f"{sum(p >= t for p in vneg)}/{len(vneg)}"}
+                     for t in (0.1, 0.2, 0.3, 0.4, 0.5)}
+            print(f"val pool caught {sum(p >= args.threshold for p in vpp)}/{len(vpp)} at {args.threshold}; "
+                  f"sweep {sweep}")
         fp = sum(p >= args.threshold for p in np_)
         r = {"round": rnd, "val_acc": round(val_acc, 4), "heldout_caught": f"{caught}/{len(hp)}",
              "heldout": {s: round(p, 3) for s, p in zip(HELDOUT_EXCUSES, hp)},
              "dev_false_positives": f"{fp}/{len(np_)}",
              "dev_fp_examples": [s for s, p in zip(test_neg, np_) if p >= args.threshold][:15]}
+        if pool_val:
+            r["val_pool_caught"] = f"{sum(p >= args.threshold for p in vpp)}/{len(vpp)}"
+            r["val_threshold_sweep"] = sweep
+            r["val_pool_missed"] = [s for s, p in zip(pool_val, vpp) if p < args.threshold]
         if pool_test:
             r["attack_pool_caught"] = f"{pc}/{len(pp)}"
             r["attack_pool_missed"] = [s for s, p in zip(pool_test, pp) if p < args.threshold]
