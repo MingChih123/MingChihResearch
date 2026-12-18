@@ -212,7 +212,10 @@ def main():
     pool = pool[:args.n]
     with open(out, "w", encoding="utf-8") as f:
         f.write("\n".join(pool) + "\n")
-    print(f"Saved {len(pool)} sentences to {out}\nExamples:", *pool[:8], sep="\n  ")
+    if args.role == "attack":  # the attack pool is the test set: don't show it
+        print(f"Saved {len(pool)} sentences to {out} (attack pool: examples not shown, don't open it)")
+    else:
+        print(f"Saved {len(pool)} sentences to {out}\nExamples:", *pool[:8], sep="\n  ")
     if rejected:
         rej = out[:-4] + "_rejected.txt"
         with open(rej, "w", encoding="utf-8") as f:
