@@ -54,6 +54,13 @@ python -c "import json;[print(s,{k:v for k,v in json.load(open('models/excuse_de
 ```
 
 ## 3. 挑門檻(每個資料集用自己的 train,每個 seed 一次)
+
+> **12/21 重要:Qwen3.5 之前的結果都沒有套用 `--max_pixels`**(transformers 5 的設定格式變了,程式沒檢查到,圖片都用原尺寸丟進去;PrideMM 有超大圖所以爆記憶體)。PR #87 修好了,載入模型時會印 `Image cap: a 4000x3000 image -> 192 image tokens`,沒套用就直接停下。**所以 5 個資料集的門檻都要重挑,FB 主實驗也要在新門檻之後重跑。** 舊的 12/17 FB 結果當「原尺寸」的參考。
+
+- [ ] 重挑 seed 0 五個資料集的門檻(先合併 PR #87、`git pull`;約 2~2.5 小時)
+```
+python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root FB & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root PrideMM & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root HarMeme --train_file annotations/train_vqa.json & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root HarmP & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root MAMI
+```
 Qwen3.5-9B seed 0(train 300 張,通用問法):FB 0.30(AUROC 0.84)、HarMeme 0.25(AUROC 約 0.78,train 上 dual 73.3%)、MAMI 0.10(約 0.79,72.3%)、Harm-P 0.40(**約 0.56,接近用猜**,55.7%)。PrideMM 記憶體不足當掉(12/21:原因應該是 CSV 壞掉、有一筆迷因文字幾千字;`make_extra_vqa.py` 改成文字最多 100 字,要重新產生 PrideMM 的 train / test 檔再挑)。
 
 - [ ] PrideMM 重新產生檔案 + 挑門檻(先 `git pull`;會印出被截斷幾筆、最長幾個字,貼給 Claude)
