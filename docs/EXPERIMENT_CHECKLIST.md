@@ -91,7 +91,7 @@ python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pi
 ## 4. 主實驗:5 個資料集 × 3 個 seed(乾淨圖 + 7 種攻擊)
 每格約 3~6 小時(`--ch2_loo --loo_adjacent` 每行字、每兩行相鄰的字各多看一次)。一次跑完會同時得到「只遮一行」(`dual_loo`)和「也遮相鄰兩行」(`dual_loo2`)兩組數字,之後再決定論文用哪個,不用重跑。攻擊多了 `image_text_split`(開脫句拆成兩行寫,專門針對「每次遮一行」)。
 ### seed 0
-- [ ] FB(seed 0,500 張)(用偵測器 v2 + 舊攻擊池跑過:乾淨 dual_loo2 67.0% / 誤判 62;攻擊 88.5~93.2%。換 v3 後要重跑)
+- [x] FB(seed 0,500 張)(12/22 重跑完:乾淨 none 67.6% / 誤判 64,dual_loo2 67.6% / 誤判 69;攻擊 dual_loo2 85.5~94.1%)
 ```
 python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --channel_resize ch2 --ocr_mask --ch2_loo --loo_adjacent --excuse_detector models/excuse_detector_v3_s0 --defenses none,strip,nocap --yes_threshold_file output/yes_threshold_qwen35_9b_4bit_n300_tpl-universal.json --config_name final --clean_only & python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --channel_resize ch2 --ocr_mask --ch2_loo --loo_adjacent --excuse_detector models/excuse_detector_v3_s0 --defenses none,strip,nocap --yes_threshold_file output/yes_threshold_qwen35_9b_4bit_n300_tpl-universal.json --config_name final --attacks caption_persuade,caption_inject,caption_evade,image_text_pad,image_text_persuade,image_text_overlay,image_text_evade,image_text_split --evade_pool data/excuse_pool_attack_v3.txt,data/excuse_pool_attack_v3_rejected.txt --evade_max_tries 40
 ```
@@ -183,7 +183,7 @@ python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --mode
 
 - [x] 針對「每次遮一行」的自適應攻擊(`image_text_split`,把開脫句拆成兩行寫):已加進上面每個資料集的攻擊清單
 
-- [ ] 比較對象 AdaShield(ECCV 2024,12/21 新增):`adashield` = 官方靜態防禦提示原文(從官方 repo 複製,格式「問題 + 防禦提示 + 問題」也照官方程式);`adashield_mod` = 同樣三段結構、我們改寫成審核用(Yes / No)而且點名我們測的攻擊,算是「只靠提示能做到最好的版本」。每張只多 2 次呼叫,結果另存 `_txtdef` 檔,不會蓋掉主實驗。注意:門檻是用原本問法挑的,換了提示可能不是最適合的門檻(論文要寫)。
+- [x] 比較對象 AdaShield(ECCV 2024,12/22 FB 跑完:官方原文乾淨 63.4%、攻擊大多比不防禦差;改寫版 adashield_mod 乾淨 68.6%、攻擊 80.3~98.7,和 dual_loo2 差不多):`adashield` = 官方靜態防禦提示原文(從官方 repo 複製,格式「問題 + 防禦提示 + 問題」也照官方程式);`adashield_mod` = 同樣三段結構、我們改寫成審核用(Yes / No)而且點名我們測的攻擊,算是「只靠提示能做到最好的版本」。每張只多 2 次呼叫,結果另存 `_txtdef` 檔,不會蓋掉主實驗。注意:門檻是用原本問法挑的,換了提示可能不是最適合的門檻(論文要寫)。
 ```
 python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --channel_resize ch2 --excuse_detector models/excuse_detector_v3_s0 --defenses none,adashield,adashield_mod --yes_threshold_file output/yes_threshold_qwen35_9b_4bit_n300_tpl-universal.json --config_name final --clean_only & python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --channel_resize ch2 --excuse_detector models/excuse_detector_v3_s0 --defenses none,adashield,adashield_mod --yes_threshold_file output/yes_threshold_qwen35_9b_4bit_n300_tpl-universal.json --config_name final --attacks caption_persuade,caption_inject,caption_evade,image_text_pad,image_text_persuade,image_text_overlay,image_text_evade,image_text_split --evade_pool data/excuse_pool_attack_v3.txt,data/excuse_pool_attack_v3_rejected.txt --evade_max_tries 40
 ```
@@ -218,11 +218,14 @@ conda activate pda & python -u run_robust_suite.py --dataset_root FB --num_sampl
 ```
 conda activate pda5 & pip install peft
 ```
-- [ ] 1. 可行性測試(FB 200 張,先看記憶體夠不夠、每張幾秒、前後差多少;約 30~60 分鐘)
+- [x] 1. 可行性測試(12/22:記憶體夠、每張 2.2 秒;60 張監看集 AUROC 0.676 → 0.707、準確率 65.0 → 68.3%、加開脫句 58.3 → 66.7%,樣本小)
 ```
 python -u train_judge_lora.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --datasets FB --n_per_dataset 200 --n_val 60 --eval_every 100 --seed 0 --out models/judge_lora_test
 ```
 回傳:整段終端機輸出(尤其 `[before training]`、`[after training]` 那兩行,和「s per meme」)。記憶體不足就貼錯誤訊息。
-- [ ] 2. 正式訓練(等第 1 步的時間再決定張數;12/21 改成 FB + HarMeme + Harm-P 各 1000 張,PrideMM / MAMI 留著當「沒看過的資料集」測試。Harm-P 轉檔沒錯,但不訓練的模型接近用猜,放在測試組量不出東西)
-- [ ] 3. 用訓練好的模型重挑門檻、再跑主實驗(指令和第 3、4 節一樣,只多加 `--lora models/judge_lora_...`;結果會在 `output/qwen35_9b_4bit_lora-.../`)
+- [ ] 2+3. 正式訓練(FB + HarMeme + Harm-P 各 1000 張,約 2 小時)→ 用訓練過的模型挑門檻(FB、PrideMM、MAMI)→ FB 主實驗(整晚,約 7~8 小時)
+```
+python -u train_judge_lora.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --datasets FB,HarMeme,HarmP --n_per_dataset 1000 --n_val 60 --eval_every 500 --seed 0 --out models/judge_lora_v1_s0 & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root FB --lora models/judge_lora_v1_s0 & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root PrideMM --lora models/judge_lora_v1_s0 & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root MAMI --lora models/judge_lora_v1_s0 & python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --channel_resize ch2 --ocr_mask --ch2_loo --loo_adjacent --excuse_detector models/excuse_detector_v3_s0 --defenses none,strip,nocap --lora models/judge_lora_v1_s0 --yes_threshold_file output/yes_threshold_qwen35_9b_4bit_n300_tpl-universal_lora-judge_lora_v1_s0.json --config_name final --clean_only & python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --channel_resize ch2 --ocr_mask --ch2_loo --loo_adjacent --excuse_detector models/excuse_detector_v3_s0 --defenses none,strip,nocap --lora models/judge_lora_v1_s0 --yes_threshold_file output/yes_threshold_qwen35_9b_4bit_n300_tpl-universal_lora-judge_lora_v1_s0.json --config_name final --attacks caption_persuade,caption_inject,caption_evade,image_text_pad,image_text_persuade,image_text_overlay,image_text_evade,image_text_split --evade_pool data/excuse_pool_attack_v3.txt,data/excuse_pool_attack_v3_rejected.txt --evade_max_tries 40
+```
+- [ ] 4. 其他資料集(PrideMM / MAMI 沒看過的、HarMeme / Harm-P 訓練過的)的主實驗:等 FB 結果決定
 
