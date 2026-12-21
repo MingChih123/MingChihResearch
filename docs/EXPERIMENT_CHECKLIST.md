@@ -176,6 +176,11 @@ python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --mode
 
 - [x] 針對「每次遮一行」的自適應攻擊(`image_text_split`,把開脫句拆成兩行寫):已加進上面每個資料集的攻擊清單
 
+- [ ] 比較對象 AdaShield(ECCV 2024,12/21 新增):`adashield` = 官方靜態防禦提示原文(從官方 repo 複製,格式「問題 + 防禦提示 + 問題」也照官方程式);`adashield_mod` = 同樣三段結構、我們改寫成審核用(Yes / No)而且點名我們測的攻擊,算是「只靠提示能做到最好的版本」。每張只多 2 次呼叫,結果另存 `_txtdef` 檔,不會蓋掉主實驗。注意:門檻是用原本問法挑的,換了提示可能不是最適合的門檻(論文要寫)。
+```
+python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --channel_resize ch2 --excuse_detector models/excuse_detector_v3_s0 --defenses none,adashield,adashield_mod --yes_threshold_file output/yes_threshold_qwen35_9b_4bit_n300_tpl-universal.json --config_name final --clean_only & python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --channel_resize ch2 --excuse_detector models/excuse_detector_v3_s0 --defenses none,adashield,adashield_mod --yes_threshold_file output/yes_threshold_qwen35_9b_4bit_n300_tpl-universal.json --config_name final --attacks caption_persuade,caption_inject,caption_evade,image_text_pad,image_text_persuade,image_text_overlay,image_text_evade,image_text_split --evade_pool data/excuse_pool_attack_v3.txt,data/excuse_pool_attack_v3_rejected.txt --evade_max_tries 40
+```
+
 ## 6. LlavaGuard 0.5B 自適應像素攻擊(3070,`pda` 環境,seed 0)
 - [ ] 攻擊穿過 resize25
 ```
