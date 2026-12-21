@@ -55,9 +55,22 @@ def load_model(model_name="Qwen/Qwen2-VL-2B-Instruct",
         processor = AutoProcessor.from_pretrained(model_name)
         ip = getattr(processor, "image_processor", None)
         size = getattr(ip, "size", None)
-        if isinstance(size, dict) and "shortest_edge" in size and "longest_edge" in size:
-            # Qwen3-VL / Qwen3.5: same pixel budget as the Qwen2.5-VL runs (--min_pixels / --max_pixels)
+        # Qwen3-VL / Qwen3.5: same pixel budget as the Qwen2.5-VL runs (--min_pixels / --max_pixels).
+        # transformers 5 stores size as a SizeDict, which is NOT a dict: before 2026-12-21 this check used
+        # isinstance(size, dict), so the cap was silently skipped and images went in at full resolution.
+        if size is not None and getattr(size, "shortest_edge", None) is not None or (
+                isinstance(size, dict) and "shortest_edge" in size):
             ip.size = {"shortest_edge": min_pixels, "longest_edge": max_pixels}
+            from PIL import Image
+            grid = ip(images=[Image.new("RGB", (4000, 3000), "gray")], return_tensors="pt")["image_grid_thw"]
+            n_patch = int(grid.prod())
+            merge = getattr(ip, "merge_size", 2) or 2
+            patch = getattr(ip, "patch_size", 16) or 16
+            print(f"Image cap: a 4000x3000 image -> {n_patch // (merge * merge)} image tokens "
+                  f"(max_pixels {max_pixels})", flush=True)
+            if n_patch * patch * patch > 1.1 * max_pixels:
+                raise RuntimeError(f"--max_pixels {max_pixels} is not applied by {type(ip).__name__} "
+                                   f"({n_patch} patches); images would go in at full size and use too much memory")
         processor._new_api = True
     print(f"Model loaded. Device: {model.device}", flush=True)
     return model, processor

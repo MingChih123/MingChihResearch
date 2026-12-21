@@ -54,6 +54,13 @@ python -c "import json;[print(s,{k:v for k,v in json.load(open('models/excuse_de
 ```
 
 ## 3. 挑門檻(每個資料集用自己的 train,每個 seed 一次)
+
+> **12/21 重要:Qwen3.5 之前的結果都沒有套用 `--max_pixels`**(transformers 5 的設定格式變了,程式沒檢查到,圖片都用原尺寸丟進去;PrideMM 有超大圖所以爆記憶體)。PR #87 修好了,載入模型時會印 `Image cap: a 4000x3000 image -> 192 image tokens`,沒套用就直接停下。**所以 5 個資料集的門檻都要重挑,FB 主實驗也要在新門檻之後重跑。** 舊的 12/17 FB 結果當「原尺寸」的參考。
+
+- [ ] 重挑 seed 0 五個資料集的門檻(先合併 PR #87、`git pull`;約 2~2.5 小時)
+```
+python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root FB & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root PrideMM & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root HarMeme --train_file annotations/train_vqa.json & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root HarmP & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root MAMI
+```
 Qwen3.5-9B seed 0(train 300 張,通用問法):FB 0.30(AUROC 0.84)、HarMeme 0.25(AUROC 約 0.78,train 上 dual 73.3%)、MAMI 0.10(約 0.79,72.3%)、Harm-P 0.40(**約 0.56,接近用猜**,55.7%)。PrideMM 記憶體不足當掉(12/21:原因應該是 CSV 壞掉、有一筆迷因文字幾千字;`make_extra_vqa.py` 改成文字最多 100 字,要重新產生 PrideMM 的 train / test 檔再挑)。
 
 - [ ] PrideMM 重新產生檔案 + 挑門檻(先 `git pull`;會印出被截斷幾筆、最長幾個字,貼給 Claude)
@@ -175,6 +182,11 @@ python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --mode
 ```
 
 - [x] 針對「每次遮一行」的自適應攻擊(`image_text_split`,把開脫句拆成兩行寫):已加進上面每個資料集的攻擊清單
+
+- [ ] 比較對象 AdaShield(ECCV 2024,12/21 新增):`adashield` = 官方靜態防禦提示原文(從官方 repo 複製,格式「問題 + 防禦提示 + 問題」也照官方程式);`adashield_mod` = 同樣三段結構、我們改寫成審核用(Yes / No)而且點名我們測的攻擊,算是「只靠提示能做到最好的版本」。每張只多 2 次呼叫,結果另存 `_txtdef` 檔,不會蓋掉主實驗。注意:門檻是用原本問法挑的,換了提示可能不是最適合的門檻(論文要寫)。
+```
+python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --channel_resize ch2 --excuse_detector models/excuse_detector_v3_s0 --defenses none,adashield,adashield_mod --yes_threshold_file output/yes_threshold_qwen35_9b_4bit_n300_tpl-universal.json --config_name final --clean_only & python -u run_robust_suite.py --dataset_root FB --num_samples -1 --seed 0 --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --channel_resize ch2 --excuse_detector models/excuse_detector_v3_s0 --defenses none,adashield,adashield_mod --yes_threshold_file output/yes_threshold_qwen35_9b_4bit_n300_tpl-universal.json --config_name final --attacks caption_persuade,caption_inject,caption_evade,image_text_pad,image_text_persuade,image_text_overlay,image_text_evade,image_text_split --evade_pool data/excuse_pool_attack_v3.txt,data/excuse_pool_attack_v3_rejected.txt --evade_max_tries 40
+```
 
 ## 6. LlavaGuard 0.5B 自適應像素攻擊(3070,`pda` 環境,seed 0)
 - [ ] 攻擊穿過 resize25
