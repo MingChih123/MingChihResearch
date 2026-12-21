@@ -223,6 +223,6 @@ conda activate pda5 & pip install peft
 python -u train_judge_lora.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --datasets FB --n_per_dataset 200 --n_val 60 --eval_every 100 --seed 0 --out models/judge_lora_test
 ```
 回傳:整段終端機輸出(尤其 `[before training]`、`[after training]` 那兩行,和「s per meme」)。記憶體不足就貼錯誤訊息。
-- [ ] 2. 正式訓練(等第 1 步的時間再決定張數;預計 FB + HarMeme + MAMI 各 1000 張,PrideMM / Harm-P 留著當「沒看過的資料集」測試)
+- [ ] 2. 正式訓練(等第 1 步的時間再決定張數;12/21 改成 FB + HarMeme + Harm-P 各 1000 張,PrideMM / MAMI 留著當「沒看過的資料集」測試。Harm-P 轉檔沒錯,但不訓練的模型接近用猜,放在測試組量不出東西)
 - [ ] 3. 用訓練好的模型重挑門檻、再跑主實驗(指令和第 3、4 節一樣,只多加 `--lora models/judge_lora_...`;結果會在 `output/qwen35_9b_4bit_lora-.../`)
 
