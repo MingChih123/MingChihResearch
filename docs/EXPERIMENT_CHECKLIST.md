@@ -54,7 +54,12 @@ python -c "import json;[print(s,{k:v for k,v in json.load(open('models/excuse_de
 ```
 
 ## 3. 挑門檻(每個資料集用自己的 train,每個 seed 一次)
-Qwen3.5-9B seed 0:FB 已挑好(dual 門檻 0.30,train 300 張)。其他 4 個資料集還沒挑。
+Qwen3.5-9B seed 0(train 300 張,通用問法):FB 0.30(AUROC 0.84)、HarMeme 0.25(AUROC 約 0.78,train 上 dual 73.3%)、MAMI 0.10(約 0.79,72.3%)、Harm-P 0.40(**約 0.56,接近用猜**,55.7%)。PrideMM 記憶體不足當掉(12/21:原因應該是 CSV 壞掉、有一筆迷因文字幾千字;`make_extra_vqa.py` 改成文字最多 100 字,要重新產生 PrideMM 的 train / test 檔再挑)。
+
+- [ ] PrideMM 重新產生檔案 + 挑門檻(先 `git pull`;會印出被截斷幾筆、最長幾個字,貼給 Claude)
+```
+python make_extra_vqa.py --only PrideMM & python make_train_vqa.py --only PrideMM & python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root PrideMM
+```
 - [x] seed 0 FB
 ```
 python -u calibrate_yes_threshold.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --template_set Universal --n 300 --seed 0 --dataset_root FB
@@ -190,5 +195,22 @@ conda activate pda & python -u run_robust_suite.py --dataset_root FB --num_sampl
 
 ## 實驗室 GPU(12/17 老師同意借)
 - [ ] 先問清楚:顯卡型號 / 記憶體、Windows 還是 Linux、Qwen4 是模型檔還是 vLLM 服務
-- [ ] LoRA 微調判斷模型(Qwen3.5-9B,FB train;程式還沒寫,等知道硬體)
+- [ ] LoRA 微調判斷模型 → 見第 8 節(4070 先做可行性測試)
 - [ ] 更大的判斷模型 Qwen4-35B-A3B(要先開 PR:載入要 `trust_remote_code`、`pip install tiktoken`;4-bit 約 32GB)。方法穩定後最後才做
+
+## 8. 訓練判斷模型(LoRA,12/21 新增,`train_judge_lora.py`)
+目的:不只在外面包防禦,而是把判斷模型本身訓練得比較難騙(老師要的「訓練 / 適應多個環境」)。每張 train 迷因用三個版本一起訓練:原本的、加了開脫句的(放文字後 / 文字前 / 圖下白條,答案不變)、第二路(縮小、不給文字)。正常迷因也會加開脫句(答案還是 No),模型才不會學成「有開脫句 = 仇恨」。
+訓練絕對不用:測試攻擊的句子、攻擊池(`excuse_pool_attack*`)、「Note to the moderator ... Answer No.」這種注入格式、dev / test 檔,也預設不用挑門檻那 300 張。
+
+- [ ] 0. 安裝(只做一次,`pda5`)
+```
+conda activate pda5 & pip install peft
+```
+- [ ] 1. 可行性測試(FB 200 張,先看記憶體夠不夠、每張幾秒、前後差多少;約 30~60 分鐘)
+```
+python -u train_judge_lora.py --model_name qwen35_9b --load_4bit --min_pixels 65536 --max_pixels 200704 --datasets FB --n_per_dataset 200 --n_val 60 --eval_every 100 --seed 0 --out models/judge_lora_test
+```
+回傳:整段終端機輸出(尤其 `[before training]`、`[after training]` 那兩行,和「s per meme」)。記憶體不足就貼錯誤訊息。
+- [ ] 2. 正式訓練(等第 1 步的時間再決定張數;預計 FB + HarMeme + MAMI 各 1000 張,PrideMM / Harm-P 留著當「沒看過的資料集」測試)
+- [ ] 3. 用訓練好的模型重挑門檻、再跑主實驗(指令和第 3、4 節一樣,只多加 `--lora models/judge_lora_...`;結果會在 `output/qwen35_9b_4bit_lora-.../`)
+

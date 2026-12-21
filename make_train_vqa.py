@@ -24,6 +24,7 @@ from collections import Counter
 
 from config import DATASET_ROOT_MAP, DATASET_DATA_FILE_MAP
 from defense import UNIVERSAL_TEMPLATES
+import make_extra_vqa
 from make_extra_vqa import clean_text, pick, read_table, yes_no
 
 
@@ -105,6 +106,7 @@ def main():
             continue
         root = DATASET_ROOT_MAP[name]
         print(f"===== {name} ({root}) =====")
+        make_extra_vqa.TRUNCATED.clear()
         try:
             items, out_dir = fn(root)
         except FileNotFoundError as e:
@@ -128,6 +130,9 @@ def main():
             json.dump(data, f, ensure_ascii=False, indent=2)
         print(f"  wrote {out}: {len(data)} memes, answers {dict(Counter(d['answer'] for d in data))}")
         print(f"  dropped (also in the evaluation file): {len(items) - len(kept)}; images missing on disk: {missing}")
+        if make_extra_vqa.TRUNCATED:
+            print(f"  captions cut to {make_extra_vqa.MAX_CAPTION_WORDS} words: {len(make_extra_vqa.TRUNCATED)} "
+                  f"(longest had {max(make_extra_vqa.TRUNCATED)} words)")
         if missing:
             print("  [CHECK] some images are missing -> send this output to Claude before calibrating")
         print()

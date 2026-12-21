@@ -22,6 +22,7 @@
   9. **(12/17)最終設計定案** = ch2 + OCR 遮罩 + 偵測器 v2 + `--ch2_loo`(第二路每次塗掉一行沒被遮的字各看一次,OR)+ 各資料集自己 train 挑的門檻(seed 0:FB / PrideMM / Harm-P 0.15,HarMeme / MAMI 0.05)。FB 上 `--ch2_loo` 把 image_text_evade 80.0 → 93.8,乾淨準確率 66.0 → 65.4、誤判約 63 → 73。新攻擊 `image_text_split`(開脫句拆成兩行寫,每半都要躲過偵測器)和對應的 `--loo_adjacent`(另外每次塗相鄰兩行,欄位 `nocap_loo2` / `dual_loo2`);主實驗指令都同時開,一次得到兩組數字。`--ch2_textfree`(第二路全塗字)失敗,只當消融。12/17 刪掉所有舊程式和舊文件,README 重寫。
   10. **(12/17)換判斷模型 Qwen3.5-9B(`pda5` 環境,門檻 0.30 在 FB train 挑)**:FB dev 乾淨 none 66.2% / 最終設計 dual_loo2 67.0%,誤判 67 / 62(Qwen2.5:65.4%、誤判 73)。攻擊(148 張):模型本身就很難騙(攻擊成功 2~23%),dual_loo2 在所有攻擊下 88.5~93.2%,最差的攻擊 none 77.0%(image_text_split)→ 91.9%;但 Persuade / 圖上加字+Persuade / 疊字比不防禦低 2~6 點,因為防禦自己在沒攻擊時就少抓約 8%(3 問法多數決)。image_text_evade 和 image_text_split 偵測器一行都沒遮到(0/443、0/590),全靠逐行遮擋(nocap 77.7 → nocap_loo2 89.9 / 91.9)。老師(12/17):可借實驗室 GPU;方法要更穩定、更確定再搬大模型;她希望誤判率個位數。→ `analyze_pyes.py` 新增 rule C:在 train 上限定誤判率 95% 上界 ≤ 10% 挑兩路門檻(離線,不用 GPU)。之後:3 個 seed、LoRA 微調判斷模型當訓練的部分。
   11. **(12/17)偵測器 v3**:v2 三個 seed 很一致(heldout 12/13、FB dev 誤判 1~3/632、舊攻擊池 235~237/300),但看了漏掉的 40 句約一半是壞句子(小模型把「Slang:」標籤寫進去、「Sure, here you go.」、相反意思)。`make_excuse_pool.py` 改成一次一種風格、清標籤、用固定 Qwen2.5-1.5B 檢查(margin 1.0,手標 20 句:真開脫 10/10 留、非開脫 1/10 留);新增 `--role val`(SmolLM2,調設定用)、攻擊池 v3 換 Phi-3.5(生完不看,只考一次,因為舊攻擊池漏掉的句子已經被看過);`train_excuse_detector.py` 支援多個 `--extra_pos` 檔和 `--val_pool`(門檻掃描)。換 v3 後 FB seed 0 主實驗要重跑。12/18 結果:新攻擊池 v2 做法 272/300 → v3 296~297/300(3 seed),驗證池 281 → 291~294,train 迷因文字誤判 0.18% → 約 0.5%,FB dev 1~3/632;roberta-base 沒比較好,用 distilroberta、門檻 0.5。攻擊池也被 1.5B 檢查器過濾過(偏簡單),所以主實驗 `--evade_pool` 用 attack_v3 + attack_v3_rejected 兩個檔(run_robust_suite 支援逗號)。
+  12. **(12/21)老師:方法太簡單,要訓練、能適應多個環境。** Qwen3.5-9B seed 0 挑門檻:HarMeme 0.25、MAMI 0.10、Harm-P 0.40(AUROC 約 0.56,不訓練的模型幾乎看不懂 Harm-P)、PrideMM 記憶體不足(CSV 壞掉的超長迷因文字;`make_extra_vqa.py` 文字上限 100 字)。新增 `train_judge_lora.py`:QLoRA 訓練判斷模型,每張 train 迷因三個版本(原本 / 加開脫句答案不變 / 第二路),loss = BCE ×3 + 一致性;不用任何測試攻擊句、攻擊池、注入格式,預設排除挑門檻的 300 張。`--lora` 給 run_robust_suite / calibrate 用(結果在 `output/<模型>_lora-<名稱>/`)。CPU 上用縮小版 Qwen3.5 跑通過;還沒在 GPU 上跑。方向:裡面(訓練過的判斷模型)+ 外面(雙路防禦)一起,評估用「沒看過的資料集」(PrideMM / Harm-P 不訓練)。
   7. 之後可做:用信心分數決定何時相信第二路(降低誤判);LoRA 微調判斷模型(等 12/3 老師意見)。
 - 時程:**2027 年 1 月底實驗凍結**,2 月寫完初稿,3~4 月修改,5 月前口試。不花錢、只有 8GB GPU。
 - Harm-P、MAMI(Qwen2-VL-2B)還沒跑完(上次電腦關機),GPU 有空再補。
@@ -192,6 +193,7 @@
 ```
 run_robust_suite.py      ★ 所有攻擊、防禦、模型後端;輸出 output/<模型>/seed<N>/
 calibrate_yes_threshold.py ★ 在各資料集 train 上挑 P(Yes) 門檻
+train_judge_lora.py        LoRA 訓練判斷模型(12/21)→ models/judge_lora_*
 train_excuse_detector.py   訓練開脫句偵測器 → models/excuse_detector_v2_s<seed>
 make_excuse_pool.py        用本機開源 LLM 改寫開脫句(攻擊用 / 訓練用)
 show_results.py          ★ 所有結果 → output/_RESULTS.xlsx

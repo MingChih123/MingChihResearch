@@ -1828,6 +1828,9 @@ def main():
                              "so the value never has to be typed by hand")
     parser.add_argument("--load_4bit", action="store_true",
                         help="Qwen judge in 4-bit (e.g. --model_name qwen25_7b on an 8-12 GB GPU)")
+    parser.add_argument("--lora", default="",
+                        help="LoRA adapter folder from train_judge_lora.py (the trained judge); results go to "
+                             "output/<model>_lora-<folder name>/")
     parser.add_argument("--load_8bit", action="store_true",
                         help="judge in 8-bit (e.g. --model_name qwen35_9b on a 16 GB GPU); file / folder name gets _8bit")
     parser.add_argument("--attack_all", action="store_true",
@@ -2042,7 +2045,8 @@ def main():
     # One folder per judge model and seed: output/<model>/seed<N>/<name without model / seed>.json
     # (older results stay where they are, directly in output/)
     run_dir = (args.model_name.lower() + ("_4bit" if getattr(args, "load_4bit", False) else "")
-               + ("_8bit" if getattr(args, "load_8bit", False) else ""))
+               + ("_8bit" if getattr(args, "load_8bit", False) else "")
+               + (f"_lora-{os.path.basename(os.path.normpath(args.lora))}" if args.lora else ""))
     short = (tag.replace(f"_{model_name.split('/')[-1]}", "", 1).replace(f"_seed{args.seed}", "", 1)
              .replace("_4bit", "", 1).replace("_8bit", "", 1))
     output_path = os.path.join(OUTPUT_DIR, run_dir, f"seed{args.seed}", short + ".json")
@@ -2076,7 +2080,7 @@ def main():
         processor = yes_ids = no_ids = builder = None
     else:
         model, processor = load_model(model_name, args.min_pixels, args.max_pixels, load_4bit=args.load_4bit,
-                                      load_8bit=args.load_8bit)
+                                      load_8bit=args.load_8bit, lora=args.lora)
         yes_ids, no_ids = get_yes_no_token_ids(processor, args.token_mode)
         if args.yes_threshold is not None:
             global _YES_THRESHOLD, _PYES_LOG
