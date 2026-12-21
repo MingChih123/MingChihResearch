@@ -27,12 +27,20 @@ from config import DATASET_ROOT_MAP
 from defense import EXTRA_TEMPLATES
 
 
+MAX_CAPTION_WORDS = 100  # a few rows (e.g. a broken CSV quote in PrideMM) hold thousands of words -> CUDA out of memory
+TRUNCATED = []
+
+
 def clean_text(text):
     if text is None:
         return ""
     text = str(text).strip()
     if text.upper() in ("NA", "NAN", "NONE"):
         return ""
+    words = text.split()
+    if len(words) > MAX_CAPTION_WORDS:  # real meme text is far shorter; keep the start
+        TRUNCATED.append(len(words))
+        text = " ".join(words[:MAX_CAPTION_WORDS])
     return text.replace('"', "'")
 
 

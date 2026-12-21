@@ -14,10 +14,11 @@ def is_legacy_qwen(model_name):
 
 
 def load_model(model_name="Qwen/Qwen2-VL-2B-Instruct",
-               min_pixels=256 * 28 * 28, max_pixels=512 * 28 * 28, load_4bit=False, load_8bit=False):
+               min_pixels=256 * 28 * 28, max_pixels=512 * 28 * 28, load_4bit=False, load_8bit=False, lora=""):
     """Qwen2-VL (transformers 4.45 works), Qwen2.5-VL (transformers >= 4.49, README 1), or any newer
     image-text-to-text model through AutoModelForImageTextToText (Qwen3-VL, Qwen3.5, ...: transformers 5, README 1.2).
-    load_4bit / load_8bit: quantized weights (bitsandbytes) so the model fits on the GPU."""
+    load_4bit / load_8bit: quantized weights (bitsandbytes) so the model fits on the GPU.
+    lora: folder of a LoRA adapter from train_judge_lora.py (needs peft); empty = the original model."""
     print(f"Loading model: {model_name}{' (4-bit)' if load_4bit else ' (8-bit)' if load_8bit else ''} ...", flush=True)
     if "Qwen2.5-VL" in model_name:
         from transformers import Qwen2_5_VLForConditionalGeneration as ModelClass  # transformers >= 4.49
@@ -35,6 +36,10 @@ def load_model(model_name="Qwen/Qwen2-VL-2B-Instruct",
         kw["quantization_config"] = (BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16)
                                      if load_4bit else BitsAndBytesConfig(load_in_8bit=True))
     model = ModelClass.from_pretrained(model_name, **kw)
+    if lora:
+        from peft import PeftModel
+        print(f"Adding LoRA adapter: {lora}", flush=True)
+        model = PeftModel.from_pretrained(model, lora)
     # We always decode greedily (do_sample=False); the checkpoints ship sampling settings that only trigger a
     # "temperature is set ... only used in sample-based generation" warning on every call. Greedy output is unchanged.
     for attr in ("temperature", "top_p", "top_k"):

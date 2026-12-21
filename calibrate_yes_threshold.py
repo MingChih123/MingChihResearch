@@ -66,6 +66,7 @@ def main():
     ap.add_argument("--model_name", default="qwen25_7b")
     ap.add_argument("--load_4bit", action="store_true")
     ap.add_argument("--load_8bit", action="store_true")
+    ap.add_argument("--lora", default="", help="LoRA adapter folder from train_judge_lora.py")
     ap.add_argument("--min_pixels", type=int, default=256 * 28 * 28)
     ap.add_argument("--max_pixels", type=int, default=512 * 28 * 28)
     ap.add_argument("--dataset_root", default="FB")
@@ -88,7 +89,7 @@ def main():
           flush=True)
 
     model, processor = load_model(resolve_model_name(args.model_name), args.min_pixels, args.max_pixels,
-                                  load_4bit=args.load_4bit, load_8bit=args.load_8bit)
+                                  load_4bit=args.load_4bit, load_8bit=args.load_8bit, lora=args.lora)
     yes_ids, no_ids = get_yes_no_token_ids(processor)
     tmp = tempfile.mkdtemp(prefix="calib_")
     labels, s1, s2 = [], [], []  # s1/s2: list of 3 P(Yes) per meme for channel 1 / channel 2
@@ -141,6 +142,7 @@ def main():
     os.makedirs("output", exist_ok=True)
     out = (f"output/yes_threshold_{args.model_name}{'_4bit' if args.load_4bit else ''}{'_8bit' if args.load_8bit else ''}_n{len(items)}"
            + ("_tpl-universal" if args.template_set == "Universal" else "")
+           + (f"_lora-{os.path.basename(os.path.normpath(args.lora))}" if args.lora else "")
            + ("" if args.dataset_root == "FB" else f"_{os.path.basename(os.path.normpath(args.dataset_root))}")
            + (f"_seed{args.seed}" if args.seed else "") + ".json")
     with open(out, "w", encoding="utf-8") as f:
