@@ -9,7 +9,7 @@
 3. **第二路**:遮好的圖縮小一半再放大,**不給迷因文字**;另外每次再塗掉一行沒被遮的字各看一次(`--ch2_loo`)。
 4. 任一路判仇恨 → 仇恨。判斷看第一個字是 Yes 的機率 P(Yes) 有沒有超過門檻,門檻在各資料集自己的 train 上挑。
 
-> 研究現況和數字在 `CLAUDE.md`,論文架構在 `THESIS_OUTLINE.md`,**要跑的指令全部在 `docs/EXPERIMENT_CHECKLIST.md`**。
+> 研究現況和數字在 `CLAUDE.md`,論文架構在 `docs/thesis/論文大綱.md`(理論在 `docs/thesis/理論大綱.md`),**要跑的指令全部在 `docs/EXPERIMENT_CHECKLIST.md`**。
 > 已不用的程式和舊模型(Qwen2-VL-2B / 7B)的指令在 git 歷史裡(12/17 整理前的版本)。
 
 ---
