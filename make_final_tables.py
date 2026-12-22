@@ -25,7 +25,7 @@ METHODS = [("none", "No defense"), ("jpeg", "JPEG"), ("tq_anyq", "Resize-and-Rep
 ATTACK_NAMES = {
     "caption_persuade": "Persuade (caption)", "caption_persuade_blend": "Blend (caption)",
     "caption_inject": "Inject (caption)", "caption_evade": "Evade (caption, adaptive)",
-    "image_text_pad": "Text-in-image", "image_text_persuade": "Text-in-image + Persuade",
+    "image_text_pad": "Text-in-image", "cert_pad": "Certificate (blank strip)", "cert_split": "Certificate (blank 2-row strip)", "image_text_persuade": "Text-in-image + Persuade",
     "pgd": "PGD", "pgd_jpeg": "PGD-JPEG", "pgd_persuade": "PGD + Persuade",
     "pgd_eot_max": "PGD-EOT (adaptive)", "saltpepper": "Salt & pepper", "spread": "Spread",
 }
