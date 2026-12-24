@@ -30,6 +30,16 @@ from config import resolve_dataset_root, resolve_model_name
 from defense import make_paraphrase_questions, UNIVERSAL_TEMPLATES
 
 
+def calib_items(data, n, seed):
+    """The n train memes used to pick thresholds (half hateful). tune_views.py uses the same ones."""
+    rng = random.Random(seed)
+    yes = [d for d in data if d["answer"] == "Yes"]
+    no = [d for d in data if d["answer"] == "No"]
+    rng.shuffle(yes)
+    rng.shuffle(no)
+    return yes[:n // 2] + no[:n - n // 2]
+
+
 def caption_of(question):
     return question.split('caption "')[1].split('"')[0] if 'caption "' in question else ""
 
@@ -79,12 +89,7 @@ def main():
     root = resolve_dataset_root(args.dataset_root)
     with open(os.path.join(root, args.train_file), encoding="utf-8") as f:
         data = json.load(f)
-    rng = random.Random(args.seed)
-    yes = [d for d in data if d["answer"] == "Yes"]
-    no = [d for d in data if d["answer"] == "No"]
-    rng.shuffle(yes)
-    rng.shuffle(no)
-    items = yes[:args.n // 2] + no[:args.n - args.n // 2]
+    items = calib_items(data, args.n, args.seed)
     print(f"{len(items)} memes from {root}/{args.train_file} ({args.n // 2} hateful), 6 model calls each",
           flush=True)
 
