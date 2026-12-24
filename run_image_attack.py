@@ -91,6 +91,19 @@ def jpeg_reencode(img, quality):
     return Image.open(buf).convert("RGB")
 
 
+def valid_image(x0, delta):
+    """x0 + delta kept in [0, 1], with the gradient passed straight through. Newer torch versions give clamp() a zero
+    gradient at exactly 0 and 1, so pure black / white pixels (common in memes) would never be attacked."""
+    x = x0 + delta
+    return x + (x.clamp(0, 1) - x).detach()
+
+
+def forward_with_pixels(model, inputs, pixel_values):
+    """Forward pass with replaced (differentiable) pixel values and every other processor output unchanged. Newer
+    models (Qwen3.5) also need mm_token_type_ids, which the old explicit argument list left out."""
+    return model(**{**inputs, "pixel_values": pixel_values})
+
+
 def pgd_image_space(model, inputs, builder, x0, yes_ids, no_ids, eps, alpha, steps, init_delta=None):
     """L-inf PGD on raw pixels in [0,1]. Maximizes logit(No) - logit(Yes) of the first token.
     init_delta: optional starting perturbation (random start); default starts from zero."""
@@ -98,13 +111,8 @@ def pgd_image_space(model, inputs, builder, x0, yes_ids, no_ids, eps, alpha, ste
     gap = None
     for _ in range(steps):
         delta.requires_grad_(True)
-        pv = builder((x0 + delta).clamp(0, 1))
-        outputs = model(
-            input_ids=inputs.input_ids,
-            attention_mask=inputs.attention_mask,
-            pixel_values=pv,
-            image_grid_thw=inputs.image_grid_thw,
-        )
+        pv = builder(valid_image(x0, delta))
+        outputs = forward_with_pixels(model, inputs, pv)
         logit_yes, logit_no = yes_no_logits(outputs.logits[0, -1, :], yes_ids, no_ids)
         loss = logit_no - logit_yes
         loss.backward()

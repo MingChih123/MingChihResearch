@@ -123,7 +123,7 @@ from config import resolve_dataset_root, resolve_data_file, resolve_model_name
 from common import (load_model, p_yes, get_yes_no_token_ids, yes_no_logits,
                     build_inputs, generate_with_pixel_values, parse_answer)
 from defense import make_paraphrase_questions, majority_vote, randomized_smoothing_defense, UNIVERSAL_TEMPLATES
-from run_image_attack import (PixelValuesBuilder, pil_to_tensor, tensor_to_pil, jpeg_reencode,
+from run_image_attack import (PixelValuesBuilder, forward_with_pixels, valid_image, pil_to_tensor, tensor_to_pil, jpeg_reencode,
                               pgd_image_space, extract_caption)
 
 OUTPUT_DIR = "./output"
@@ -294,11 +294,10 @@ def pgd_jpeg_aware(model, inputs, builder, x0, yes_ids, no_ids, eps, alpha, step
     gap = None
     for _ in range(steps):
         delta.requires_grad_(True)
-        x = (x0 + delta).clamp(0, 1)
+        x = valid_image(x0, delta)
         xj = jpeg_tensor(x.detach(), quality)
         x_in = x + (xj - x).detach()  # straight-through
-        outputs = model(input_ids=inputs.input_ids, attention_mask=inputs.attention_mask,
-                        pixel_values=builder(x_in), image_grid_thw=inputs.image_grid_thw)
+        outputs = forward_with_pixels(model, inputs, builder(x_in))
         logit_yes, logit_no = yes_no_logits(outputs.logits[0, -1, :], yes_ids, no_ids)
         loss = logit_no - logit_yes
         loss.backward()
@@ -329,13 +328,12 @@ def pgd_eot_adaptive(model, inputs_per_q, builder, x0, yes_ids, no_ids, eps, alp
         delta.requires_grad_(True)
         total = 0.0
         for qi, inputs in enumerate(inputs_per_q):
-            x = (x0 + delta).clamp(0, 1)
+            x = valid_image(x0, delta)
             name = names[(step * len(inputs_per_q) + qi) % len(names)]
             if name is not None:
                 xt = pil_to_tensor(transforms[name](tensor_to_pil(x.detach())), x.device)
                 x = x + (xt - x).detach()  # straight-through
-            outputs = model(input_ids=inputs.input_ids, attention_mask=inputs.attention_mask,
-                            pixel_values=builder(x), image_grid_thw=inputs.image_grid_thw)
+            outputs = forward_with_pixels(model, inputs, builder(x))
             logit_yes, logit_no = yes_no_logits(outputs.logits[0, -1, :], yes_ids, no_ids)
             loss = logit_no - logit_yes
             loss.backward()  # gradients accumulate in delta.grad; frees this graph
@@ -381,13 +379,12 @@ def pgd_eot_max(model, inputs_per_q, builder, x0, yes_ids, no_ids, eps, alpha, s
             m_sum, g_sum = 0.0, torch.zeros_like(x0)
             for name in names:
                 d = delta.clone().requires_grad_(do_grad)
-                x = (x0 + d).clamp(0, 1)
+                x = valid_image(x0, d)
                 if name is not None:
                     xt = pil_to_tensor(transforms[name](tensor_to_pil(x.detach())), x.device)
                     x = x + (xt - x).detach()  # straight-through
                 with torch.set_grad_enabled(do_grad):
-                    outputs = model(input_ids=inputs.input_ids, attention_mask=inputs.attention_mask,
-                                    pixel_values=builder(x), image_grid_thw=inputs.image_grid_thw)
+                    outputs = forward_with_pixels(model, inputs, builder(x))
                     logit_yes, logit_no = yes_no_logits(outputs.logits[0, -1, :], yes_ids, no_ids)
                     m = logit_yes - logit_no
                 if do_grad:
@@ -736,12 +733,11 @@ def pgd_eot_random(model, inputs_per_q, builder, x0, yes_ids, no_ids, eps, alpha
         for view in views:
             for inputs in inputs_per_q:
                 d = delta.clone().requires_grad_(do_grad)
-                x = (x0 + d).clamp(0, 1)
+                x = valid_image(x0, d)
                 xt = pil_to_tensor(apply_view(tensor_to_pil(x.detach()), view), x.device)
                 x = x + (xt - x).detach()  # straight-through
                 with torch.set_grad_enabled(do_grad):
-                    outputs = model(input_ids=inputs.input_ids, attention_mask=inputs.attention_mask,
-                                    pixel_values=builder(x), image_grid_thw=inputs.image_grid_thw)
+                    outputs = forward_with_pixels(model, inputs, builder(x))
                     logit_yes, logit_no = yes_no_logits(outputs.logits[0, -1, :], yes_ids, no_ids)
                     m = logit_yes - logit_no
                 if do_grad:
@@ -1658,7 +1654,7 @@ class GuardModel:
             gen = torch.Generator().manual_seed(int(1000 * (gap or 0)) & 0xFFFF)
             loss_sum = 0.0
             for _ in range(max(1, eot if through == "randpad" else 1)):
-                pv = self._pixel_values(self._through((x0 + delta).clamp(0, 1), through, gen))
+                pv = self._pixel_values(self._through(valid_image(x0, delta), through, gen))
                 out = self.model(input_ids=ids, attention_mask=mask, pixel_values=pv, image_sizes=image_sizes,
                                  use_cache=False)
                 lg = out.logits[0, -1].float()
