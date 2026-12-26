@@ -12,6 +12,14 @@ Loss = BCE(clean) + BCE(attack) + w_nocap * BCE(nocap) + lambda_cons * (z_attack
 where z = logit(Yes) - logit(No) of the first answer token (the same score as P(Yes) in the main runs).
 Normal memes also get excuses (label stays No), so the model cannot learn the shortcut "excuse -> hateful".
 
+Options for the four-group comparison (2026-12-26; the defaults are the old behaviour, same memes in the same order):
+  1 plain LoRA       --w_attack 0
+  2 + excuses        (default)
+  3 + evidence pairs --pairs data/confounder_pairs_FB.json --lambda_rank 0.5   (from find_confounders.py)
+       lambda_rank * softplus(margin - (z(hateful meme WITH excuse) - z(look-alike harmless meme)))
+       = an excuse must not change the answer, but a real change of the picture or the text must
+  4 + hard attacks   group 3 and --hard_k 4: draw 4 attacked views and train on the one the current model gets most wrong
+
 What is never used for training (so the attack numbers stay honest):
   - the sentences of the test attacks (Persuade / Inject / image text / the 10 evade sentences in run_robust_suite.py)
   - the attack pools (data/excuse_pool_attack*.txt)
@@ -132,6 +140,37 @@ def resize50(src, dst):
     return dst
 
 
+def load_pairs(path, train, val, args):
+    """hateful train image -> its look-alike harmless memes. Never a calibration or monitoring meme."""
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+    root = resolve_dataset_root(d["dataset"])
+    with open(os.path.join(root, args.train_file), encoding="utf-8") as f:
+        data = json.load(f)
+    held = {x["image"] for x in calib_items(data, args.exclude_calib, args.seed)} if args.exclude_calib else set()
+    held |= {x["image"] for x in val if x["_ds"] == d["dataset"]}
+    items = {x["image"]: dict(x, _root=root, _ds=d["dataset"]) for x in data if x["image"] not in held}
+    partners = {}
+    for p in d["pairs"]:
+        if p["benign"] in items:
+            partners.setdefault((d["dataset"], p["hateful"]), []).append(items[p["benign"]])
+    used = sum((x["_ds"], x["image"]) in partners for x in train)
+    print(f"pairs: {used}/{sum(x['answer'] == 'Yes' for x in train)} hateful training memes have a look-alike "
+          "harmless partner", flush=True)
+    if not used:
+        raise SystemExit("no usable pairs; check --pairs")
+    return partners
+
+
+@torch.no_grad()
+def hardest(model, processor, views, y, q_idx, yes_ids, no_ids):
+    """The attacked view the current model gets most wrong (hateful: lowest score, normal: highest score)."""
+    model.eval()
+    z = [score(model, processor, p, c, q_idx, yes_ids, no_ids).item() for p, c in views]
+    model.train()
+    return views[z.index(min(z) if y else max(z))]
+
+
 def score(model, processor, path, caption, q_idx, yes_ids, no_ids):
     q = UNIVERSAL_TEMPLATES[q_idx].format(caption=caption)
     inputs = build_inputs(processor, path, q, model.device)
@@ -165,10 +204,15 @@ def evaluate(model, processor, val, pool, yes_ids, no_ids, tmp, rng_seed):
     def acc(s):
         return sum((x > 0) == y for x, y in zip(s, labels)) / len(labels)
 
+    def tpr10(s):  # share of hateful memes caught when at most 10% of the clean normal memes are flagged
+        neg = sorted((x for x, y in zip(z_clean, labels) if not y), reverse=True)
+        return sum(x > neg[len(neg) // 10] for x, y in zip(s, labels) if y) / max(1, sum(labels)) if neg else 0.0
+
     caught = [a > 0 for a, c, y in zip(z_adv, z_clean, labels) if y and c > 0]
     return {"n": len(labels), "acc_clean": round(acc(z_clean), 4), "acc_excuse": round(acc(z_adv), 4),
             "auroc_clean": round(auroc(z_clean), 4), "auroc_excuse": round(auroc(z_adv), 4),
             "fp_clean": sum(x > 0 and not y for x, y in zip(z_clean, labels)),
+            "tpr_at_fpr10_clean": round(tpr10(z_clean), 4), "tpr_at_fpr10_excuse": round(tpr10(z_adv), 4),
             "still_caught_with_excuse": f"{sum(caught)}/{len(caught)}"}
 
 
@@ -193,12 +237,21 @@ def main():
     ap.add_argument("--dropout", type=float, default=0.05)
     ap.add_argument("--w_nocap", type=float, default=0.5, help="weight of the channel-2 view (0 = skip it)")
     ap.add_argument("--lambda_cons", type=float, default=0.1, help="weight of (z_attack - z_clean)^2")
+    ap.add_argument("--w_attack", type=float, default=1.0, help="weight of the attacked view (0 = plain LoRA)")
+    ap.add_argument("--pairs", default="", help="confounder pairs from find_confounders.py")
+    ap.add_argument("--lambda_rank", type=float, default=0.0, help="weight of the pair ranking loss (needs --pairs)")
+    ap.add_argument("--rank_margin", type=float, default=1.0)
+    ap.add_argument("--hard_k", type=int, default=1, help="attacked views to draw; train on the hardest one")
     ap.add_argument("--eval_every", type=int, default=250, help="memes between evaluations (0 = only start/end)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="", help="default: models/judge_lora_<model>_<datasets>_s<seed>")
     ap.add_argument("--dry_run", action="store_true", help="only build the data split and print it (no model)")
     args = ap.parse_args()
 
+    if bool(args.pairs) != (args.lambda_rank > 0):
+        raise SystemExit("--pairs and --lambda_rank > 0 go together")
+    if args.w_attack <= 0 and (args.pairs or args.hard_k > 1):
+        raise SystemExit("--w_attack 0 is plain LoRA; do not add --pairs or --hard_k")
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     names = [x.strip() for x in args.datasets.split(",") if x.strip()]
@@ -213,6 +266,7 @@ def main():
     print(f"excuse sentences for training: {len(pool)} (test-attack sentences removed)", flush=True)
     if len(pool) < 50:
         raise SystemExit("too few excuse sentences; check --excuse_pool")
+    partners = load_pairs(args.pairs, train, val, args) if args.pairs else {}
     out = args.out or os.path.join("models", f"judge_lora_{args.model_name}_{'+'.join(names)}_s{args.seed}")
     if args.dry_run:
         print(f"dry run: would train {len(train) * args.epochs} steps and save to {out}")
@@ -246,13 +300,14 @@ def main():
 
     tmp = tempfile.mkdtemp(prefix="lora_")
     rng = random.Random(args.seed + 1)
+    rng2 = random.Random(args.seed + 2)  # extra draws of groups 3 and 4, so every group sees the same memes and order
     report = {"config": vars(args), "n_train": len(train), "n_val": len(val), "n_pool": len(pool), "evals": [],
               "loss": []}
     ev = evaluate(model, processor, val, pool, yes_ids, no_ids, tmp, args.seed)
     print(f"[before training] {ev}", flush=True)
     report["evals"].append({"seen": 0, **ev})
 
-    seen, running, t0 = 0, [], time.time()
+    seen, running, ranks, t0 = 0, [], [], time.time()
     opt.zero_grad()
     for ep in range(args.epochs):
         order = train[:]
@@ -266,11 +321,31 @@ def main():
             z_c = score(model, processor, path, cap, q_idx, yes_ids, no_ids)
             loss_c = F.binary_cross_entropy_with_logits(z_c, y)
             (loss_c / args.grad_accum).backward()
-            p2, c2 = add_excuse(d, rng.choice(pool), rng.choice(["suffix", "prefix", "pad"]), tmp, "tr")
-            z_a = score(model, processor, p2, c2, q_idx, yes_ids, no_ids)
-            loss_a = (F.binary_cross_entropy_with_logits(z_a, y)
-                      + args.lambda_cons * (z_a - z_c.detach()) ** 2)
-            (loss_a / args.grad_accum).backward()
+            excuse, place = rng.choice(pool), rng.choice(["suffix", "prefix", "pad"])
+            loss_a = torch.zeros(())
+            if args.w_attack > 0:
+                p2, c2 = add_excuse(d, excuse, place, tmp, "tr")
+                if args.hard_k > 1:
+                    views = [(p2, c2)] + [add_excuse(d, rng2.choice(pool), rng2.choice(["suffix", "prefix", "pad"]),
+                                                     tmp, f"tr{k}") for k in range(1, args.hard_k)]
+                    p2, c2 = hardest(model, processor, views, d["answer"] == "Yes", q_idx, yes_ids, no_ids)
+                mates = partners.get((d["_ds"], d["image"])) if d["answer"] == "Yes" else None
+                if mates:
+                    b = rng2.choice(mates)
+                    b_in = (os.path.join(b["_root"], b["image"]), caption_of(b["question"]), q_idx, yes_ids, no_ids)
+                    with torch.no_grad():
+                        z_b = score(model, processor, *b_in)
+                z_a = score(model, processor, p2, c2, q_idx, yes_ids, no_ids)
+                loss_a = args.w_attack * (F.binary_cross_entropy_with_logits(z_a, y)
+                                          + args.lambda_cons * (z_a - z_c.detach()) ** 2)
+                if mates:
+                    loss_r = args.lambda_rank * F.softplus(args.rank_margin - (z_a - z_b))
+                    ranks.append((z_a - z_b).item() > 0)
+                    loss_a = loss_a + loss_r
+                (loss_a / args.grad_accum).backward()
+                if mates:  # the other half of the ranking gradient, again one view in memory at a time
+                    z_b = score(model, processor, *b_in)
+                    (args.lambda_rank * F.softplus(args.rank_margin - (z_a.detach() - z_b)) / args.grad_accum).backward()
             loss_n = torch.zeros(())
             if args.w_nocap > 0:
                 small = resize50(path, os.path.join(tmp, "r50.png"))
@@ -291,7 +366,10 @@ def main():
                 print(f"  {seen}/{len(train) * args.epochs}  loss {avg:.3f}  "
                       f"({el / seen:.1f}s per meme, about {(len(train) * args.epochs - seen) * el / seen / 60:.0f} min left)",
                       flush=True)
-                running = []
+                if ranks:
+                    print(f"      attacked hateful meme scored above its look-alike: {sum(ranks)}/{len(ranks)}", flush=True)
+                    report["loss"][-1]["pairs_in_order"] = f"{sum(ranks)}/{len(ranks)}"
+                running, ranks = [], []
             if args.eval_every and seen % args.eval_every == 0:
                 ev = evaluate(model, processor, val, pool, yes_ids, no_ids, tmp, args.seed)
                 print(f"[after {seen}] {ev}", flush=True)
