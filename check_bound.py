@@ -14,6 +14,8 @@ Usage (CMD):
 import argparse
 import json
 
+from tune_views import med, painted_views
+
 MAX_LINES = 8  # --loo_max_lines
 ROWS = {"cert_pad": 1, "cert_split": 2}
 ATTACKS = {"image_text_pad": "cert_pad", "image_text_evade": "cert_pad", "image_text_split": "cert_split"}
@@ -73,7 +75,11 @@ def main():
             print(f"  {atk:17s} OCR found exactly {ROWS[c]} new line(s) on {ok}/{len(rs)}; covered "
                   f"{sum(r['image'] in covered[c] for r in rs)}, broken {len(broken)}")
             for m in broken:
-                print(f"      {m}: OCR found {seen[m]} new line(s)")
+                a = next(r for r in rs if r["image"] == m)["attacks"][atk]["votes"]["pyes"]
+                e = cert[m][c]["votes"]["pyes"]["nocap"][-3:]  # Channel 2 on the empty strip
+                best = max(med(v) for v in [a["nocap"][-3:]] + painted_views(a))
+                print(f"      {m}: OCR found {seen[m]} new line(s); P(Yes) empty strip {med(e):.3f}, "
+                      f"best view under attack {best:.3f}")
 
     if args.sys:
         print("\nCheck on the system attack against our defense (sys_ours)")
