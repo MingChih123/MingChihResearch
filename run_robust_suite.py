@@ -2053,6 +2053,13 @@ def main():
     parser.add_argument("--keep_undetected", action="store_true",
                         help="attack every hateful meme, also those the model misses on the clean image (to make "
                              "transfer images for another model); tables still count only memes caught when clean")
+    parser.add_argument("--attack_missed", action="store_true",
+                        help="attack ALL hateful memes, also those missed on the clean image, and save P(Yes) for them "
+                             "(to compare judges at the same false-alarm rate with compare_arms.py)")
+    parser.add_argument("--threshold_from_clean", default="",
+                        help="clean json of the same judge: set --yes_threshold so that no defense raises false alarms "
+                             "on at most --target_fpr of its harmless memes")
+    parser.add_argument("--target_fpr", type=float, default=0.10)
     parser.add_argument("--excuse_threshold", type=float, default=0.5, help="--excuse_detector: excuse if prob >= this")
     parser.add_argument("--ocr_mask", action="store_true",
                         help="Dual-Channel: OCR the image, run the excuse detector on each text line and paint over "
@@ -2162,6 +2169,13 @@ def main():
         with open(args.yes_threshold_file, encoding="utf-8") as f:
             args.yes_threshold = float(json.load(f)["best_dual_thr"])
         print(f"--yes_threshold {args.yes_threshold:g} (best_dual_thr from {args.yes_threshold_file})", flush=True)
+    if args.threshold_from_clean:
+        from matched_fpr import threshold_for
+        with open(args.threshold_from_clean, encoding="utf-8") as f:
+            neg = [r["votes"]["pyes"]["none"][0] for r in json.load(f)["results"] if r["ground_truth"] == "No"]
+        args.yes_threshold = threshold_for(neg, int(len(neg) * args.target_fpr + 1e-9))
+        print(f"--yes_threshold {args.yes_threshold:.6f} = at most {args.target_fpr:.0%} false alarms on "
+              f"{len(neg)} harmless memes in {args.threshold_from_clean}", flush=True)
     data_file = resolve_data_file(args.dataset_root, args.data_file)
     model_name = (args.gemini_model if use_gemini else
                   LLAVAGUARD_MODELS[args.model_name.lower()] if use_guard else resolve_model_name(args.model_name))
@@ -2183,7 +2197,8 @@ def main():
            + ("" if args.channel_resize == "both" else f"_rs-{args.channel_resize}")
            + ("_4bit" if getattr(args, "load_4bit", False) else "")
            + ("_8bit" if getattr(args, "load_8bit", False) else "")
-           + (f"_thr{args.yes_threshold:g}" if args.yes_threshold is not None else "")
+           + (f"_fpr{args.target_fpr:g}" if args.threshold_from_clean else
+              f"_thr{args.yes_threshold:g}" if args.yes_threshold is not None else "")
            + ("_tpl-universal" if args.template_set == "Universal" else "")
            + ("_ocrmask" if args.ocr_mask else "")
            + ("-seg" if args.ocr_mask and args.ocr_mask_unit == "seg" else "")
@@ -2199,6 +2214,7 @@ def main():
            + (f"_try{args.evade_max_tries}" if args.evade_max_tries else "")
            + (f"_q{args.sys_budget}" if sys_mode else "")
            + ("_xfer" if args.transfer_dir else "")
+           + ("_missed" if args.attack_missed and not args.clean_only else "")
            + ("_keepall" if args.keep_undetected and not args.clean_only else "")
            + (f"_through-{args.pgd_through}" if args.pgd_through and not args.clean_only else "")
            + (f"_{args.config_name}" if args.config_name else ""))
@@ -2306,7 +2322,7 @@ def main():
         rec["clean_pred"] = clean_pred
         if clean_pyes:
             rec["clean_pyes"] = clean_pyes["none"]
-        if not args.attack_all and not args.keep_undetected and not sys_mode and clean_pred != "Yes":
+        if not args.attack_all and not args.keep_undetected and not args.attack_missed and not sys_mode and clean_pred != "Yes":
             n_skipped["clean_not_yes"] += 1
             print(f"  [{i+1}/{len(subset)}] skipped (clean pred={clean_pred})", flush=True)
             continue
@@ -2484,6 +2500,10 @@ def main():
     if args.keep_undetected and not args.clean_only and not args.attack_all:
         print(f"--keep_undetected: attacked {len(results)} memes; tables use the "
               f"{sum(r['clean_pred'] == 'Yes' for r in results)} the model caught on the clean image")
+        all_results, results = results, [r for r in results if r["clean_pred"] == "Yes"]
+    elif args.attack_missed and not args.clean_only and not args.attack_all and not sys_mode:
+        print(f"--attack_missed: attacked {len(results)} memes; the tables below use only the "
+              f"{sum(r['clean_pred'] == 'Yes' for r in results)} caught on the clean image (compare_arms.py uses all)")
         all_results, results = results, [r for r in results if r["clean_pred"] == "Yes"]
     else:
         all_results = results

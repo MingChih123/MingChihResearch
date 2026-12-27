@@ -64,7 +64,11 @@ def close(a, fa, b, fb, max_bits):
 
 
 def preview(root, items, pairs, path, seed):
-    pick = random.Random(seed).sample(pairs, min(12, len(pairs)))
+    """16 pairs, spread over how different the two hashes are, so a too loose limit is visible."""
+    rnd = random.Random(seed)
+    groups = [[p for p in pairs if lo <= p["bits"] <= hi] for lo, hi in ((0, 5), (6, 10), (11, 20), (21, 256))]
+    groups = [g for g in groups if g]
+    pick = [p for g in groups for p in rnd.sample(g, min(16 // len(groups), len(g)))]
     if not pick:
         return
     cell = 240
@@ -118,11 +122,13 @@ def main():
             seen.add((i, j))
             pairs.append({"hateful": train[i]["image"], "benign": train[j]["image"], "type": kind, "bits": bits})
 
-    skipped_same = 0
+    skipped = []
     for i, j, bits in close(h, flat, h, flat, args.max_bits):
         if i < j:
             if text[i] == text[j]:  # same picture and same text with two labels = label noise, not a confounder
-                skipped_same += train[i]["answer"] != train[j]["answer"]
+                if train[i]["answer"] != train[j]["answer"]:
+                    a, b = (i, j) if train[i]["answer"] == "Yes" else (j, i)
+                    skipped.append({"hateful": train[a]["image"], "benign": train[b]["image"], "bits": bits})
                 seen.add((i, j) if train[i]["answer"] == "Yes" else (j, i))
             else:
                 add(i, j, "same_image", bits)
@@ -141,7 +147,8 @@ def main():
           + ", ".join(f"{m} bits: {sum(b <= m for b in loose)}" for m in (5, 10, 20, 30, 40)))
     os.makedirs("data", exist_ok=True)
     os.makedirs("output", exist_ok=True)
-    print(f"same picture and same text but opposite labels (label noise, skipped): {skipped_same}")
+    print(f"same picture and same text but opposite labels (label noise, skipped): {len(skipped)}")
+    preview(root, train, skipped, f"output/confounder_preview_{args.dataset}_skipped.png", args.seed)
     for kind in ("same_text", "same_image"):
         ps = [p for p in pairs if p["type"] == kind]
         path = f"output/confounder_preview_{args.dataset}_{kind}.png"
