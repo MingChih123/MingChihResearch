@@ -101,6 +101,8 @@ def calib_items(data, n, seed):
 
 
 def load_split(name, args):
+    name, _, n = name.partition(":")  # "HarMeme:1700" = its own number of memes
+    n = int(n) if n else args.n_per_dataset
     root = resolve_dataset_root(name)
     path = os.path.join(root, args.train_file)
     if not os.path.exists(path):  # HarMeme keeps its files in annotations/
@@ -114,9 +116,11 @@ def load_split(name, args):
     no = [d for d in rest if d["answer"] == "No"]
     rng.shuffle(yes)
     rng.shuffle(no)
-    k = args.n_per_dataset // 2
-    picked = yes[:k] + no[:args.n_per_dataset - k]  # balanced, so the model is not pushed toward "No"
-    val = yes[k:k + args.n_val // 2] + no[args.n_per_dataset - k:args.n_per_dataset - k + args.n_val - args.n_val // 2]
+    k = n // 2
+    if len(yes) < k + args.n_val // 2 or len(no) < n - k + args.n_val - args.n_val // 2:
+        print(f"Warning: {name} has only {len(yes)} hateful / {len(no)} normal memes left, fewer than asked", flush=True)
+    picked = yes[:k] + no[:n - k]  # balanced, so the model is not pushed toward "No"
+    val = yes[k:k + args.n_val // 2] + no[n - k:n - k + args.n_val - args.n_val // 2]
     return picked, val, len(held)
 
 

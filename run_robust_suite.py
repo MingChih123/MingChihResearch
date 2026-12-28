@@ -2173,7 +2173,9 @@ def main():
         from matched_fpr import threshold_for
         with open(args.threshold_from_clean, encoding="utf-8") as f:
             neg = [r["votes"]["pyes"]["none"][0] for r in json.load(f)["results"] if r["ground_truth"] == "No"]
-        args.yes_threshold = threshold_for(neg, int(len(neg) * args.target_fpr + 1e-9))
+        # saved P(Yes) are rounded to 5 digits; without the small step down, a meme exactly on the threshold could
+        # get "No" here although it counts as "Yes" offline (happened on 2026-12-28)
+        args.yes_threshold = threshold_for(neg, int(len(neg) * args.target_fpr + 1e-9)) - 1e-5
         print(f"--yes_threshold {args.yes_threshold:.6f} = at most {args.target_fpr:.0%} false alarms on "
               f"{len(neg)} harmless memes in {args.threshold_from_clean}", flush=True)
     data_file = resolve_data_file(args.dataset_root, args.data_file)
