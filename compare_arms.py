@@ -11,6 +11,7 @@ Files per judge, all with --config_name arm:
   system: robust_attack_*sys_none*_fpr0.1_*_arm.json (optional: attacker tries many times, sees the final answer)
 
 Usage (CMD):  python compare_arms.py --dataset FB --arm plain=judge_lora_arm1_s0 --arm excuse=judge_lora_fbfull_s0
+Pixel attacks (runs with --attacks pgd --attack_missed --config_name pix): add --pix_eps 1 (or 8).
 Each judge is tested against the one before it (McNemar on the same memes).
 """
 import argparse
@@ -42,14 +43,16 @@ def main():
     ap.add_argument("--arm", action="append", required=True, help="name=LoRA folder name ('base' = no LoRA)")
     ap.add_argument("--model", default="qwen35_9b_4bit")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--pix_eps", default="", help="read the pixel-attack runs with this --eps instead of the text attacks")
     args = ap.parse_args()
+    atk_name = f"_*_eps{args.pix_eps}_*_missed_pix" if args.pix_eps else "_*_missed_arm"
     arms = []
     for a in args.arm:
         name, lora = a.split("=")
         d = f"output/{args.model}{'' if lora == 'base' else '_lora-' + lora}/seed{args.seed}"
         clean = one(f"{d}/robust_clean_{args.dataset}_*_arm.json")["results"]
-        atk = one(f"{d}/robust_attack_{args.dataset}_*_missed_arm.json")
-        sysf = one(f"{d}/robust_attack_{args.dataset}_*sys_none*_fpr0.1_*_arm.json", required=False)
+        atk = one(f"{d}/robust_attack_{args.dataset}{atk_name}.json")
+        sysf = one(f"{d}/robust_attack_{args.dataset}_*sys_none*_fpr0.1_*_arm.json", required=False) if not args.pix_eps else None
         score = {"clean": {r["image"]: first(r["votes"]["pyes"]) for r in clean if r["ground_truth"] == "Yes"}}
         for r in atk.get("results_all") or atk["results"]:
             for k, v in r["attacks"].items():
@@ -62,7 +65,8 @@ def main():
             raise SystemExit(f"{a['name']}: not every hateful meme has every attack; the runs do not match")
     memes = sorted(arms[0]["score"]["clean"])
     head = f"  {'':22}" + "".join(f"{a['name']:>12}" for a in arms) + "   each vs the one before"
-    print(f"{args.dataset}: {len(memes)} hateful, {len(arms[0]['neg'])} harmless memes, no outer defense")
+    print(f"{args.dataset}: {len(memes)} hateful, {len(arms[0]['neg'])} harmless memes, no outer defense"
+          + (f", pixel attack {args.pix_eps}/255" if args.pix_eps else ""))
     print("\nAUROC against the clean harmless memes\n" + head.split("   each")[0])
     for k in keys:
         print(f"  {k:22}" + "".join(f"{auroc(list(a['score'][k].values()), a['neg']):12.3f}" for a in arms))
