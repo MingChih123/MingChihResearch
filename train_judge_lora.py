@@ -19,6 +19,10 @@ Options for the four-group comparison (2026-12-26; the defaults are the old beha
        lambda_rank * softplus(margin - (z(hateful meme WITH excuse) - z(look-alike harmless meme)))
        = an excuse must not change the answer, but a real change of the picture or the text must
   4 + hard attacks   group 3 and --hard_k 4: draw 4 attacked views and train on the one the current model gets most wrong
+  3r control for 3   group 3 and --pair_shuffle: the same harmless partners, but each goes to the wrong hateful meme
+       (if 3r is as good as 3, the gain comes from ranking in general, not from look-alike evidence)
+  3p + pixel attacks group 3 and --pgd_eps 1: a PGD copy of the image (made against the current model) keeps the label;
+       LoRA is then also put on the vision encoder
 
 What is never used for training (so the attack numbers stay honest):
   - the sentences of the test attacks (Persuade / Inject / image text / the 10 evade sentences in run_robust_suite.py)
@@ -50,8 +54,12 @@ from PIL import Image
 from common import build_inputs, get_yes_no_token_ids, load_model, yes_no_logits
 from config import resolve_dataset_root, resolve_model_name
 from defense import UNIVERSAL_TEMPLATES
+from run_image_attack import PixelValuesBuilder, forward_with_pixels, pil_to_tensor, valid_image
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+
+# Extra layers for --pgd_eps: pixel noise enters through the vision encoder
+VISION_REGEX = r"^.*visual\.blocks\.\d+\.(attn\.(qkv|proj)|mlp\.linear_fc(1|2))$"
 
 # Language-model linear layers only (the vision encoder stays frozen). Matches Qwen3.5 (full-attention layers have
 # self_attn.q/k/v/o_proj; every layer has mlp.gate/up/down_proj) and Qwen2/2.5-VL.
@@ -163,7 +171,27 @@ def load_pairs(path, train, val, args):
           "harmless partner", flush=True)
     if not used:
         raise SystemExit("no usable pairs; check --pairs")
-    return partners
+    return shuffle_partners(partners, args.seed) if args.pair_shuffle else partners
+
+
+def shuffle_partners(partners, seed):
+    """Control group: the same partner lists, each handed to another hateful meme (never one of its own look-alikes)."""
+    keys = sorted(partners)
+    random.Random(seed + 3).shuffle(keys)
+    own = {k: {b["image"] for b in partners[k]} for k in keys}
+    lists = [partners[k] for k in keys]
+    for i, k in enumerate(keys):  # swap until nobody has a look-alike; only a swap that is fine for both is made
+        for step in range(1, len(keys)):
+            if step > 1 and not own[k] & {b["image"] for b in lists[i]}:
+                break
+            j = (i + step) % len(keys)
+            if (not own[k] & {b["image"] for b in lists[j]}
+                    and not own[keys[j]] & {b["image"] for b in lists[i]}):
+                lists[i], lists[j] = lists[j], lists[i]
+                break
+    left = sum(bool(own[k] & {b["image"] for b in lst}) for k, lst in zip(keys, lists))
+    print(f"--pair_shuffle: partners handed to other memes; {left} memes still have one of their own", flush=True)
+    return dict(zip(keys, lists))
 
 
 @torch.no_grad()
@@ -181,6 +209,31 @@ def score(model, processor, path, caption, q_idx, yes_ids, no_ids):
     logits = model(**inputs).logits[0, -1]
     ly, ln = yes_no_logits(logits, yes_ids, no_ids)
     return ly - ln
+
+
+def score_pixels(model, inputs, pixel_values, yes_ids, no_ids):
+    ly, ln = yes_no_logits(forward_with_pixels(model, inputs, pixel_values).logits[0, -1], yes_ids, no_ids)
+    return ly - ln
+
+
+def pgd_view(model, processor, builder, path, caption, q_idx, y, yes_ids, no_ids, eps, steps, gen):
+    """(inputs, attacked pixel values): L-inf PGD in [0, 1] at the model's own resolution, random start, step eps/2.
+    Pushes the answer away from the label (hateful -> No, normal -> Yes). Leaves the LoRA gradients untouched."""
+    inputs = build_inputs(processor, path, UNIVERSAL_TEMPLATES[q_idx].format(caption=caption), model.device)
+    _, gh, gw = inputs.image_grid_thw[0].tolist()
+    im = Image.open(path).convert("RGB")
+    size = (gw * builder.patch, gh * builder.patch)
+    x0 = pil_to_tensor(im if im.size == size else im.resize(size, Image.BICUBIC), model.device)
+    delta = (torch.rand(x0.shape, generator=gen).to(x0) * 2 - 1) * eps
+    delta = (x0 + delta).clamp(0, 1) - x0
+    for _ in range(steps):
+        delta = delta.detach().requires_grad_(True)
+        z = score_pixels(model, inputs, builder(valid_image(x0, delta)), yes_ids, no_ids)
+        grad, = torch.autograd.grad(F.binary_cross_entropy_with_logits(z, y), delta)
+        with torch.no_grad():
+            delta = (delta + eps / 2 * grad.sign()).clamp(-eps, eps)
+            delta = (x0 + delta).clamp(0, 1) - x0
+    return inputs, builder(x0 + delta.detach())
 
 
 @torch.no_grad()
@@ -245,6 +298,12 @@ def main():
     ap.add_argument("--pairs", default="", help="confounder pairs from find_confounders.py")
     ap.add_argument("--lambda_rank", type=float, default=0.0, help="weight of the pair ranking loss (needs --pairs)")
     ap.add_argument("--rank_margin", type=float, default=1.0)
+    ap.add_argument("--pair_shuffle", action="store_true", help="control: give each hateful meme wrong partners")
+    ap.add_argument("--pgd_eps", type=float, default=0.0, help="train on PGD copies too, L-inf budget in /255 (0 = off)")
+    ap.add_argument("--pgd_steps", type=int, default=3)
+    ap.add_argument("--pgd_share", type=float, default=0.5, help="share of the steps that get a PGD copy (it is slow)")
+    ap.add_argument("--w_pixel", type=float, default=1.0)
+    ap.add_argument("--max_steps", type=int, default=0, help="stop after this many memes and save nothing (speed test)")
     ap.add_argument("--hard_k", type=int, default=1, help="attacked views to draw; train on the hardest one")
     ap.add_argument("--eval_every", type=int, default=250, help="memes between evaluations (0 = only start/end)")
     ap.add_argument("--seed", type=int, default=0)
@@ -256,6 +315,8 @@ def main():
         raise SystemExit("--pairs and --lambda_rank > 0 go together")
     if args.w_attack <= 0 and (args.pairs or args.hard_k > 1):
         raise SystemExit("--w_attack 0 is plain LoRA; do not add --pairs or --hard_k")
+    if args.pair_shuffle and not args.pairs:
+        raise SystemExit("--pair_shuffle needs --pairs")
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     names = [x.strip() for x in args.datasets.split(",") if x.strip()]
@@ -286,14 +347,18 @@ def main():
     model.enable_input_require_grads()
     if hasattr(model.config, "use_cache"):
         model.config.use_cache = False
-    cfg = LoraConfig(r=args.r, lora_alpha=args.alpha, lora_dropout=args.dropout, target_modules=TARGET_REGEX,
+    cfg = LoraConfig(r=args.r, lora_alpha=args.alpha, lora_dropout=args.dropout, target_modules=f"({TARGET_REGEX})|({VISION_REGEX})" if args.pgd_eps > 0 else TARGET_REGEX,
                      bias="none")
     model = get_peft_model(model, cfg)
     n_mod = sum(1 for n, _ in model.named_modules() if n.endswith(".lora_A"))
     if n_mod == 0:
         raise SystemExit("LoRA matched no layer; TARGET_REGEX does not fit this model")
+    n_vis = sum(1 for n, _ in model.named_modules() if n.endswith(".lora_A") and ".visual." in n)
+    if args.pgd_eps > 0 and n_vis == 0:
+        raise SystemExit("--pgd_eps: LoRA matched no vision layer; VISION_REGEX does not fit this model")
     model.print_trainable_parameters()
-    print(f"LoRA on {n_mod} linear layers of the language model", flush=True)
+    print(f"LoRA on {n_mod - n_vis} linear layers of the language model"
+          + (f" and {n_vis} of the vision encoder" if n_vis else ""), flush=True)
     model.train()
 
     params = [p for p in model.parameters() if p.requires_grad]
@@ -305,6 +370,9 @@ def main():
     tmp = tempfile.mkdtemp(prefix="lora_")
     rng = random.Random(args.seed + 1)
     rng2 = random.Random(args.seed + 2)  # extra draws of groups 3 and 4, so every group sees the same memes and order
+    rng3, gen = random.Random(args.seed + 4), torch.Generator().manual_seed(args.seed + 4)  # the PGD copies
+    builder = PixelValuesBuilder(processor, model.device) if args.pgd_eps > 0 else None
+    flips = []  # [score before, score after] of the PGD copies, signed so that < 0 = wrong answer
     report = {"config": vars(args), "n_train": len(train), "n_val": len(val), "n_pool": len(pool), "evals": [],
               "loss": []}
     ev = evaluate(model, processor, val, pool, yes_ids, no_ids, tmp, args.seed)
@@ -356,7 +424,17 @@ def main():
                 z_n = score(model, processor, small, "", q_idx, yes_ids, no_ids)
                 loss_n = args.w_nocap * F.binary_cross_entropy_with_logits(z_n, y)
                 (loss_n / args.grad_accum).backward()
-            running.append(loss_c.item() + loss_a.item() + loss_n.item())
+            loss_p = torch.zeros(())
+            if builder and rng3.random() < args.pgd_share:
+                p_in, pv = pgd_view(model, processor, builder, path, cap, q_idx, y, yes_ids, no_ids,
+                                    args.pgd_eps / 255, args.pgd_steps, gen)
+                z_p = score_pixels(model, p_in, pv, yes_ids, no_ids)
+                loss_p = args.w_pixel * (F.binary_cross_entropy_with_logits(z_p, y)
+                                         + args.lambda_cons * (z_p - z_c.detach()) ** 2)
+                (loss_p / args.grad_accum).backward()
+                sign = 1 if d["answer"] == "Yes" else -1
+                flips.append((sign * z_c.item(), sign * z_p.item()))
+            running.append(loss_c.item() + loss_a.item() + loss_n.item() + loss_p.item())
             seen += 1
             if seen % args.grad_accum == 0:
                 torch.nn.utils.clip_grad_norm_(params, 1.0)
@@ -373,7 +451,16 @@ def main():
                 if ranks:
                     print(f"      attacked hateful meme scored above its look-alike: {sum(ranks)}/{len(ranks)}", flush=True)
                     report["loss"][-1]["pairs_in_order"] = f"{sum(ranks)}/{len(ranks)}"
-                running, ranks = [], []
+                if flips:
+                    ok = [b > 0 for a, b in flips if a > 0]
+                    print(f"      right answers that survive the PGD copy: {sum(ok)}/{len(ok)}", flush=True)
+                    report["loss"][-1]["pgd_survived"] = f"{sum(ok)}/{len(ok)}"
+                running, ranks, flips = [], [], []
+                if seen == 25 and torch.cuda.is_available():
+                    print(f"      GPU memory peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GB", flush=True)
+            if args.max_steps and seen >= args.max_steps:
+                print(f"--max_steps {args.max_steps}: stopped, nothing saved", flush=True)
+                return
             if args.eval_every and seen % args.eval_every == 0:
                 ev = evaluate(model, processor, val, pool, yes_ids, no_ids, tmp, args.seed)
                 print(f"[after {seen}] {ev}", flush=True)
